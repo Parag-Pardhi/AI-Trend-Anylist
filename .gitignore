@@ -8,3 +8,11 @@ venv/
 .DS_Store
 .vscode/
 .idea/
+
+# Replit / editor state and uploaded files
+.local/
+.replit
+replit.nix
+attached_assets/
+.env.*
+*.log
