@@ -1,497 +1,418 @@
+"""
+data_collector.py – Market data collection with retry logic, TTL caching,
+news headlines, and support for both Indian and global equities.
+"""
+
+import os
+import time
+import random
+import requests
 import pandas as pd
 import numpy as np
 import yfinance as yf
-import requests
 from datetime import datetime, timedelta
-import os
+from functools import lru_cache
+from typing import Optional, Dict, List
 import warnings
-warnings.filterwarnings('ignore')
+
+warnings.filterwarnings("ignore")
+
+from config import (
+    INDIAN_STOCKS, US_STOCKS,
+    CACHE_TTL_SECONDS, MAX_RETRY_ATTEMPTS, RETRY_BACKOFF_SECONDS,
+    NEWS_API_KEY, ALPHA_VANTAGE_API_KEY, SAMPLE_DATA_PATH,
+)
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+
+class _TTLCache:
+    """Simple time-to-live in-memory cache."""
+
+    def __init__(self, ttl: int = CACHE_TTL_SECONDS):
+        self._store: Dict[str, tuple] = {}
+        self.ttl = ttl
+
+    def get(self, key: str):
+        if key in self._store:
+            value, expires_at = self._store[key]
+            if time.time() < expires_at:
+                return value
+            del self._store[key]
+        return None
+
+    def set(self, key: str, value):
+        self._store[key] = (value, time.time() + self.ttl)
+
+    def clear(self):
+        self._store.clear()
+
+
+def _retry(fn, *args, retries: int = MAX_RETRY_ATTEMPTS, backoff: float = RETRY_BACKOFF_SECONDS, **kwargs):
+    """Call *fn* with exponential-backoff retry."""
+    for attempt in range(1, retries + 1):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            if attempt == retries:
+                raise
+            wait = backoff * (2 ** (attempt - 1)) + random.uniform(0, 0.5)
+            logger.warning(f"Attempt {attempt}/{retries} failed ({exc}). Retrying in {wait:.1f}s …")
+            time.sleep(wait)
+
 
 class DataCollector:
     """
-    Data collection module for market trend analysis.
-    Handles various data sources including sample data, APIs, and web scraping.
+    Unified data collection layer.
+
+    Provides:
+    - Historical OHLCV data (yfinance) with VCP + trend signals
+    - Economic indicator simulation
+    - News headlines (NewsAPI) with graceful fallback
+    - Sample / synthetic retail dataset
+    - Data quality validation and basic preprocessing
     """
-    
+
     def __init__(self):
-        self.api_key = os.getenv("API_KEY", "demo_key")
-        self.cache = {}
-        # Indian stock symbols mapping
-        self.indian_stocks = {
-            'RELIANCE': 'RELIANCE.NS', 'TCS': 'TCS.NS', 'INFY': 'INFY.NS',
-            'HDFCBANK': 'HDFCBANK.NS', 'ICICIBANK': 'ICICIBANK.NS', 'HINDUNILVR': 'HINDUNILVR.NS',
-            'BHARTIARTL': 'BHARTIARTL.NS', 'ITC': 'ITC.NS', 'KOTAKBANK': 'KOTAKBANK.NS',
-            'LT': 'LT.NS', 'SBIN': 'SBIN.NS', 'ASIANPAINT': 'ASIANPAINT.NS',
-            'MARUTI': 'MARUTI.NS', 'BAJFINANCE': 'BAJFINANCE.NS', 'HCLTECH': 'HCLTECH.NS',
-            'WIPRO': 'WIPRO.NS', 'ULTRACEMCO': 'ULTRACEMCO.NS', 'TITAN': 'TITAN.NS',
-            'NESTLEIND': 'NESTLEIND.NS', 'POWERGRID': 'POWERGRID.NS', 'ADANIPORTS': 'ADANIPORTS.NS',
-            'AXISBANK': 'AXISBANK.NS', 'TATAMOTORS': 'TATAMOTORS.NS', 'TATASTEEL': 'TATASTEEL.NS',
-            'SUNPHARMA': 'SUNPHARMA.NS', 'ONGC': 'ONGC.NS', 'NTPC': 'NTPC.NS', 'TECHM': 'TECHM.NS'
-        }
-        
-        # Country economic indicators mapping
-        self.country_indicators = {
-            'US': ['GDP', 'Inflation', 'Unemployment', 'Interest_Rate'],
-            'India': ['GDP_Growth', 'CPI_Inflation', 'Unemployment_Rate', 'Repo_Rate'],
-            'UK': ['GDP_Growth', 'Inflation_Rate', 'Unemployment', 'Bank_Rate'],
-            'Germany': ['GDP_Growth', 'HICP_Inflation', 'Unemployment_Rate', 'ECB_Rate'],
-            'Japan': ['GDP_Growth', 'Core_Inflation', 'Unemployment', 'Policy_Rate']
-        }
-        
-    def load_sample_data(self):
+        self._cache = _TTLCache()
+
+    # ── Symbol Helpers ──────────────────────────────────────────────────────
+
+    def resolve_symbol(self, symbol: str) -> str:
+        """Return the Yahoo Finance ticker for *symbol*."""
+        upper = symbol.upper().strip()
+        if upper in INDIAN_STOCKS:
+            return INDIAN_STOCKS[upper]
+        if upper in US_STOCKS:
+            return US_STOCKS[upper]
+        # Already a fully-qualified Yahoo symbol
+        if any(upper.endswith(sfx) for sfx in (".NS", ".BO", ".L", ".DE", ".T")):
+            return upper
+        return upper
+
+    def search_stocks(self, query: str) -> List[Dict]:
+        """Fuzzy search across Indian + US stock dictionaries."""
+        q = query.upper().strip()
+        results: List[Dict] = []
+        for name, symbol in INDIAN_STOCKS.items():
+            if q in name or q in symbol:
+                results.append({"name": name, "symbol": symbol, "market": "NSE India"})
+        for name, symbol in US_STOCKS.items():
+            if q in name or q in symbol:
+                results.append({"name": name, "symbol": symbol, "market": "US"})
+        return results[:10]
+
+    # ── Stock Data ──────────────────────────────────────────────────────────
+
+    def get_stock_data(self, symbol: str, period: str = "1y") -> Optional[pd.DataFrame]:
         """
-        Load sample retail data for demonstration and testing.
-        Creates realistic market data with seasonal patterns.
+        Fetch OHLCV data from Yahoo Finance with TTL cache + retry.
+        Adds RSI, moving averages, VCP and trend signals.
         """
+        yahoo_symbol = self.resolve_symbol(symbol)
+        cache_key = f"stock_{yahoo_symbol}_{period}"
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            logger.info(f"Cache hit: {cache_key}")
+            return cached
+
         try:
-            # Check if sample data file exists
-            if os.path.exists('data/sample_retail_data.csv'):
-                return pd.read_csv('data/sample_retail_data.csv', parse_dates=['Date'])
-            
-            # Generate sample data if file doesn't exist
-            return self._generate_sample_data()
-            
-        except Exception as e:
-            print(f"Error loading sample data: {e}")
-            return self._generate_sample_data()
-    
-    def _generate_sample_data(self):
-        """Generate realistic sample market data with trends and seasonality"""
-        
-        # Date range for 2 years of data
-        start_date = datetime(2022, 1, 1)
-        end_date = datetime(2024, 1, 1)
-        date_range = pd.date_range(start_date, end_date, freq='D')
-        
-        n_days = len(date_range)
-        
-        # Base sales trend with growth
-        base_sales = np.linspace(1000, 1500, n_days)
-        
-        # Add seasonality (higher sales in Q4, lower in Q1)
-        seasonal_factor = np.sin(2 * np.pi * np.arange(n_days) / 365.25) * 200 + 100
-        
-        # Add weekly pattern (higher sales on weekends)
-        weekly_factor = np.sin(2 * np.pi * np.arange(n_days) / 7) * 50
-        
-        # Add random noise
-        noise = np.random.normal(0, 50, n_days)
-        
-        # Combine all factors
-        sales = base_sales + seasonal_factor + weekly_factor + noise
-        sales = np.maximum(sales, 0)  # Ensure positive values
-        
-        # Generate related metrics
-        customers = np.random.poisson(sales / 10)  # Customers related to sales
-        avg_order_value = sales / customers
-        avg_order_value = np.where(customers == 0, 0, avg_order_value)
-        
-        # Product categories
-        categories = ['Electronics', 'Clothing', 'Home & Garden', 'Sports', 'Books']
-        category_weights = np.random.dirichlet([1, 1, 1, 1, 1], n_days)
-        
-        # Customer demographics
-        age_groups = ['18-25', '26-35', '36-45', '46-55', '55+']
-        age_weights = np.random.dirichlet([0.2, 0.3, 0.25, 0.15, 0.1], n_days)
-        
-        # Create DataFrame
-        sample_data = pd.DataFrame({
-            'Date': date_range,
-            'Sales': sales.round(2),
-            'Customers': customers,
-            'Average_Order_Value': avg_order_value.round(2),
-            'Electronics_Sales': (sales * category_weights[:, 0]).round(2),
-            'Clothing_Sales': (sales * category_weights[:, 1]).round(2),
-            'Home_Garden_Sales': (sales * category_weights[:, 2]).round(2),
-            'Sports_Sales': (sales * category_weights[:, 3]).round(2),
-            'Books_Sales': (sales * category_weights[:, 4]).round(2),
-            'Age_18_25_Customers': (customers * age_weights[:, 0]).round(0).astype(int),
-            'Age_26_35_Customers': (customers * age_weights[:, 1]).round(0).astype(int),
-            'Age_36_45_Customers': (customers * age_weights[:, 2]).round(0).astype(int),
-            'Age_46_55_Customers': (customers * age_weights[:, 3]).round(0).astype(int),
-            'Age_55_Plus_Customers': (customers * age_weights[:, 4]).round(0).astype(int),
-        })
-        
-        # Add some customer behavior metrics
-        sample_data['Return_Rate'] = np.random.uniform(0.05, 0.15, n_days).round(3)
-        sample_data['Customer_Satisfaction'] = np.random.uniform(3.5, 5.0, n_days).round(2)
-        sample_data['Marketing_Spend'] = (sales * np.random.uniform(0.05, 0.12, n_days)).round(2)
-        
-        # Set date as index
-        sample_data.set_index('Date', inplace=True)
-        
-        return sample_data
-    
-    def get_stock_symbol_format(self, symbol):
-        """Convert stock symbol to proper Yahoo Finance format"""
-        symbol_upper = symbol.upper()
-        if symbol_upper in self.indian_stocks:
-            return self.indian_stocks[symbol_upper]
-        elif '.NS' in symbol or '.BO' in symbol or '.L' in symbol:
-            return symbol
-        else:
-            return symbol
-    
-    def calculate_vcp_pattern(self, df):
-        """Calculate Volatility Contraction Pattern (VCP) indicators"""
+            raw = _retry(self._fetch_yf, yahoo_symbol, period)
+        except Exception as exc:
+            logger.error(f"All retries failed for {yahoo_symbol}: {exc}. Using synthetic data.")
+            raw = self._generate_sample_stock_data(symbol)
+
+        if raw is None or raw.empty:
+            logger.warning(f"No data for {yahoo_symbol}, generating synthetic fallback.")
+            raw = self._generate_sample_stock_data(symbol)
+
+        enriched = self._enrich_stock_data(raw)
+        self._cache.set(cache_key, enriched)
+        logger.info(f"Fetched {len(enriched)} rows for {yahoo_symbol} ({period})")
+        return enriched
+
+    def _fetch_yf(self, yahoo_symbol: str, period: str) -> pd.DataFrame:
+        ticker = yf.Ticker(yahoo_symbol)
+        df = ticker.history(period=period)
+        if df.empty and not any(yahoo_symbol.endswith(s) for s in (".NS", ".BO")):
+            ticker = yf.Ticker(f"{yahoo_symbol}.NS")
+            df = ticker.history(period=period)
+        return df
+
+    def _enrich_stock_data(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Add technical indicators in the correct dependency order."""
+        df = df.copy()
+
+        # ── Returns (needed by VCP) ──────────────────────────────────────
+        df["Returns"]    = df["Close"].pct_change()
+        df["Volatility"] = df["Returns"].rolling(20).std()
+
+        # ── Moving Averages ──────────────────────────────────────────────
+        for w in (5, 10, 20, 50):
+            df[f"MA_{w}"] = df["Close"].rolling(w).mean()
+
+        # ── RSI ──────────────────────────────────────────────────────────
+        delta    = df["Close"].diff()
+        gain     = delta.clip(lower=0)
+        loss     = -delta.clip(upper=0)
+        avg_gain = gain.rolling(14).mean()
+        avg_loss = loss.rolling(14).mean()
+        rs       = avg_gain / avg_loss.replace(0, np.nan)
+        df["RSI"] = 100 - (100 / (1 + rs))
+
+        # ── MACD ─────────────────────────────────────────────────────────
+        ema12        = df["Close"].ewm(span=12).mean()
+        ema26        = df["Close"].ewm(span=26).mean()
+        df["MACD"]        = ema12 - ema26
+        df["MACD_Signal"] = df["MACD"].ewm(span=9).mean()
+        df["MACD_Hist"]   = df["MACD"] - df["MACD_Signal"]
+
+        # ── Bollinger Bands ──────────────────────────────────────────────
+        df["BB_Mid"]   = df["Close"].rolling(20).mean()
+        bb_std         = df["Close"].rolling(20).std()
+        df["BB_Upper"] = df["BB_Mid"] + 2 * bb_std
+        df["BB_Lower"] = df["BB_Mid"] - 2 * bb_std
+
+        # ── VCP Pattern ──────────────────────────────────────────────────
+        df = self._calculate_vcp_pattern(df)
+
+        # ── Trend Signals ────────────────────────────────────────────────
+        df = self._detect_trend_signals(df)
+
+        return df
+
+    def _calculate_vcp_pattern(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Volatility Contraction Pattern indicators."""
         try:
-            vcp_data = df.copy()
-            
-            # Calculate Average True Range (ATR)
-            high_low = vcp_data['High'] - vcp_data['Low']
-            high_close = np.abs(vcp_data['High'] - vcp_data['Close'].shift())
-            low_close = np.abs(vcp_data['Low'] - vcp_data['Close'].shift())
-            
-            ranges = pd.concat([high_low, high_close, low_close], axis=1)
-            true_range = ranges.max(axis=1)
-            vcp_data['ATR'] = true_range.rolling(window=14).mean()
-            
-            # Calculate volatility contraction
-            vcp_data['Volatility_20'] = vcp_data['Returns'].rolling(window=20).std()
-            vcp_data['Volatility_10'] = vcp_data['Returns'].rolling(window=10).std()
-            vcp_data['VCP_Ratio'] = vcp_data['Volatility_10'] / vcp_data['Volatility_20']
-            
-            # VCP Signal: when current volatility is lower than historical
-            vcp_data['VCP_Signal'] = vcp_data['VCP_Ratio'] < 0.8
-            
-            # Price consolidation check
-            vcp_data['Price_Range_Pct'] = (vcp_data['High'].rolling(20).max() - 
-                                          vcp_data['Low'].rolling(20).min()) / vcp_data['Close'] * 100
-            
-            # Tight consolidation when price range is small
-            vcp_data['Tight_Consolidation'] = vcp_data['Price_Range_Pct'] < 15
-            
-            return vcp_data
-            
-        except Exception as e:
-            print(f"Error calculating VCP: {e}")
-            return df
-    
-    def detect_trend_signals(self, df):
-        """Detect bullish and bearish trend signals"""
+            hl        = df["High"] - df["Low"]
+            hc        = (df["High"] - df["Close"].shift()).abs()
+            lc        = (df["Low"]  - df["Close"].shift()).abs()
+            tr        = pd.concat([hl, hc, lc], axis=1).max(axis=1)
+            df["ATR"] = tr.rolling(14).mean()
+
+            df["Vol_20"]    = df["Returns"].rolling(20).std()
+            df["Vol_10"]    = df["Returns"].rolling(10).std()
+            df["VCP_Ratio"] = df["Vol_10"] / df["Vol_20"].replace(0, np.nan)
+            df["VCP_Signal"]= df["VCP_Ratio"] < 0.8
+
+            df["Price_Range_Pct"] = (
+                df["High"].rolling(20).max() - df["Low"].rolling(20).min()
+            ) / df["Close"] * 100
+            df["Tight_Consolidation"] = df["Price_Range_Pct"] < 15
+        except Exception as exc:
+            logger.warning(f"VCP calculation skipped: {exc}")
+        return df
+
+    def _detect_trend_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        """MA-crossover and price-vs-MA trend classification."""
         try:
-            trend_data = df.copy()
-            
-            # Moving averages for trend detection
-            trend_data['MA_5'] = trend_data['Close'].rolling(window=5).mean()
-            trend_data['MA_10'] = trend_data['Close'].rolling(window=10).mean()
-            trend_data['MA_20'] = trend_data['Close'].rolling(window=20).mean()
-            trend_data['MA_50'] = trend_data['Close'].rolling(window=50).mean()
-            
-            # Bullish signals
-            trend_data['Golden_Cross'] = (trend_data['MA_20'] > trend_data['MA_50']) & \
-                                       (trend_data['MA_20'].shift() <= trend_data['MA_50'].shift())
-            
-            trend_data['Price_Above_MA20'] = trend_data['Close'] > trend_data['MA_20']
-            trend_data['Volume_Surge'] = trend_data['Volume'] > trend_data['Volume'].rolling(20).mean() * 1.5
-            
-            # Bearish signals
-            trend_data['Death_Cross'] = (trend_data['MA_20'] < trend_data['MA_50']) & \
-                                      (trend_data['MA_20'].shift() >= trend_data['MA_50'].shift())
-            
-            trend_data['Price_Below_MA20'] = trend_data['Close'] < trend_data['MA_20']
-            
-            # Overall trend classification
-            bullish_conditions = trend_data[['Price_Above_MA20']].sum(axis=1)
-            bearish_conditions = trend_data[['Price_Below_MA20']].sum(axis=1)
-            
-            trend_data['Trend'] = 'Neutral'
-            trend_data.loc[bullish_conditions > bearish_conditions, 'Trend'] = 'Bullish'
-            trend_data.loc[bearish_conditions > bullish_conditions, 'Trend'] = 'Bearish'
-            
-            return trend_data
-            
-        except Exception as e:
-            print(f"Error detecting trends: {e}")
-            return df
-    
-    def get_stock_data(self, symbol, period="1y"):
+            above_20  = df["Close"] > df["MA_20"]
+            above_50  = df["Close"] > df["MA_50"]
+
+            df["Golden_Cross"] = (
+                (df["MA_20"] > df["MA_50"]) &
+                (df["MA_20"].shift() <= df["MA_50"].shift())
+            )
+            df["Death_Cross"]  = (
+                (df["MA_20"] < df["MA_50"]) &
+                (df["MA_20"].shift() >= df["MA_50"].shift())
+            )
+            df["Volume_Surge"] = df["Volume"] > df["Volume"].rolling(20).mean() * 1.5
+
+            conditions = [
+                (above_20 & above_50),
+                (~above_20 & ~above_50),
+            ]
+            choices = ["Bullish", "Bearish"]
+            df["Trend"] = np.select(conditions, choices, default="Neutral")
+        except Exception as exc:
+            logger.warning(f"Trend detection skipped: {exc}")
+            df["Trend"] = "Neutral"
+        return df
+
+    def _generate_sample_stock_data(self, symbol: str) -> pd.DataFrame:
+        """Synthetic stock data with a slight upward drift."""
+        dates  = pd.date_range(end=datetime.now(), periods=365, freq="D")
+        prices = [100.0]
+        for _ in range(len(dates) - 1):
+            chg = np.random.normal(0.001, 0.02)
+            prices.append(max(prices[-1] * (1 + chg), 1.0))
+
+        close  = np.array(prices)
+        high   = close * (1 + np.random.uniform(0, 0.03, len(close)))
+        low    = close * (1 - np.random.uniform(0, 0.03, len(close)))
+        open_  = np.roll(close, 1); open_[0] = close[0]
+        volume = np.random.lognormal(15, 0.5, len(dates)).astype(int)
+
+        return pd.DataFrame(
+            {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": volume},
+            index=dates,
+        )
+
+    # ── Sample / Retail Dataset ─────────────────────────────────────────────
+
+    def load_sample_data(self) -> pd.DataFrame:
+        """Return sample retail dataset (file or generated)."""
+        if os.path.exists(SAMPLE_DATA_PATH):
+            try:
+                return pd.read_csv(SAMPLE_DATA_PATH, parse_dates=["Date"])
+            except Exception as exc:
+                logger.warning(f"Could not read {SAMPLE_DATA_PATH}: {exc}. Generating …")
+        return self._generate_sample_data()
+
+    def _generate_sample_data(self) -> pd.DataFrame:
+        """Generate two years of realistic synthetic retail data."""
+        dates    = pd.date_range("2022-01-01", "2024-01-01", freq="D")
+        n        = len(dates)
+        trend    = np.linspace(1000, 1500, n)
+        seasonal = np.sin(2 * np.pi * np.arange(n) / 365.25) * 200 + 100
+        weekly   = np.sin(2 * np.pi * np.arange(n) / 7) * 50
+        noise    = np.random.normal(0, 50, n)
+        sales    = np.maximum(trend + seasonal + weekly + noise, 0)
+
+        customers = np.random.poisson(sales / 10)
+        aov       = np.where(customers > 0, sales / customers, 0)
+
+        cats = ["Electronics", "Clothing", "Home_Garden", "Sports", "Books"]
+        cat_w = np.random.dirichlet([1]*5, n)
+        age_w = np.random.dirichlet([0.2, 0.3, 0.25, 0.15, 0.1], n)
+
+        df = pd.DataFrame(
+            {
+                "Date": dates,
+                "Sales": sales.round(2),
+                "Customers": customers,
+                "Average_Order_Value": aov.round(2),
+                **{f"{c}_Sales": (sales * cat_w[:, i]).round(2) for i, c in enumerate(cats)},
+                "Return_Rate":           np.random.uniform(0.05, 0.15, n).round(3),
+                "Customer_Satisfaction": np.random.uniform(3.5, 5.0, n).round(2),
+                "Marketing_Spend":       (sales * np.random.uniform(0.05, 0.12, n)).round(2),
+                "NPS_Score":             np.random.randint(20, 80, n),
+                "Repeat_Purchase_Rate":  np.random.uniform(0.2, 0.6, n).round(3),
+            }
+        )
+        df.set_index("Date", inplace=True)
+        return df
+
+    # ── News Headlines ──────────────────────────────────────────────────────
+
+    def get_news_headlines(self, query: str, limit: int = 10) -> List[Dict]:
         """
-        Fetch stock market data using Yahoo Finance API.
-        
-        Args:
-            symbol (str): Stock symbol (e.g., 'AAPL', 'GOOGL')
-            period (str): Time period ('1y', '2y', '5y', etc.)
-        
-        Returns:
-            pd.DataFrame: Stock price data with OHLCV
+        Fetch headlines via NewsAPI (requires NEWS_API_KEY env var).
+        Falls back to curated sample headlines if key not set or call fails.
         """
-        try:
-            # Get proper symbol format
-            yahoo_symbol = self.get_stock_symbol_format(symbol)
-            
-            # Check cache first
-            if yahoo_symbol in self.cache:
-                return self.cache[yahoo_symbol]
-            
-            ticker = yf.Ticker(yahoo_symbol)
-            stock_data = ticker.history(period=period)
-            
-            if stock_data.empty:
-                # Try with .NS extension for Indian stocks if not already present
-                if not yahoo_symbol.endswith('.NS') and not yahoo_symbol.endswith('.BO'):
-                    yahoo_symbol = f"{yahoo_symbol}.NS"
-                    ticker = yf.Ticker(yahoo_symbol)
-                    stock_data = ticker.history(period=period)
-                
-                if stock_data.empty:
-                    raise ValueError(f"No data found for symbol: {symbol}")
-            
-            # Add technical indicators
-            stock_data['Returns'] = stock_data['Close'].pct_change()
-            stock_data['Volatility'] = stock_data['Returns'].rolling(window=20).std()
-            stock_data['MA_20'] = stock_data['Close'].rolling(window=20).mean()
-            stock_data['MA_50'] = stock_data['Close'].rolling(window=50).mean()
-            
-            # Calculate RSI
-            delta = stock_data['Close'].diff()
-            gain = delta.where(delta > 0, 0)
-            loss = -delta.where(delta < 0, 0)
-            avg_gain = gain.rolling(window=14).mean()
-            avg_loss = loss.rolling(window=14).mean()
-            rs = avg_gain / avg_loss
-            stock_data['RSI'] = 100 - (100 / (1 + rs))
-            
-            # Add VCP analysis
-            stock_data = self.calculate_vcp_pattern(stock_data)
-            
-            # Add trend detection
-            stock_data = self.detect_trend_signals(stock_data)
-            
-            # Cache the data
-            self.cache[yahoo_symbol] = stock_data
-            
-            return stock_data
-            
-        except Exception as e:
-            print(f"Error fetching stock data: {e}")
-            # Return sample stock data as fallback
-            return self._generate_sample_stock_data(symbol)
-    
-    def _generate_sample_stock_data(self, symbol):
-        """Generate sample stock data for demonstration"""
-        dates = pd.date_range(end=datetime.now(), periods=365, freq='D')
-        
-        # Generate realistic stock price movement
-        initial_price = 100
-        prices = [initial_price]
-        
-        for i in range(1, len(dates)):
-            # Random walk with slight upward bias
-            change = np.random.normal(0.001, 0.02)  # 0.1% average daily return, 2% volatility
-            new_price = prices[-1] * (1 + change)
-            prices.append(max(new_price, 1.0))  # Ensure positive prices
-        
-        # Generate OHLC data
-        close_prices = np.array(prices)
-        high_prices = close_prices * (1 + np.random.uniform(0, 0.03, len(close_prices)))
-        low_prices = close_prices * (1 - np.random.uniform(0, 0.03, len(close_prices)))
-        open_prices = np.roll(close_prices, 1)
-        open_prices[0] = close_prices[0]
-        
-        # Volume
-        volumes = np.random.lognormal(15, 0.5, len(dates)).astype(int)
-        
-        stock_data = pd.DataFrame({
-            'Open': open_prices,
-            'High': high_prices,
-            'Low': low_prices,
-            'Close': close_prices,
-            'Volume': volumes
-        }, index=dates)
-        
-        # Add technical indicators
-        stock_data['Returns'] = stock_data['Close'].pct_change()
-        stock_data['Volatility'] = stock_data['Returns'].rolling(window=20).std()
-        stock_data['MA_20'] = stock_data['Close'].rolling(window=20).mean()
-        stock_data['MA_50'] = stock_data['Close'].rolling(window=50).mean()
-        
-        return stock_data
-    
-    def search_stocks(self, query):
-        """Search for stocks based on query"""
-        query_upper = query.upper()
-        matches = []
-        
-        # Search in Indian stocks
-        for name, symbol in self.indian_stocks.items():
-            if query_upper in name or query_upper in symbol:
-                matches.append({'name': name, 'symbol': symbol, 'market': 'Indian'})
-        
-        # Add common US stocks for search
-        us_stocks = {
-            'APPLE': 'AAPL', 'MICROSOFT': 'MSFT', 'GOOGLE': 'GOOGL', 
-            'AMAZON': 'AMZN', 'TESLA': 'TSLA', 'META': 'META',
-            'NVIDIA': 'NVDA', 'NETFLIX': 'NFLX', 'ADOBE': 'ADBE'
-        }
-        
-        for name, symbol in us_stocks.items():
-            if query_upper in name or query_upper in symbol:
-                matches.append({'name': name, 'symbol': symbol, 'market': 'US'})
-        
-        return matches[:10]  # Return top 10 matches
-    
-    def get_economic_indicators(self, country='US'):
-        """
-        Fetch economic indicators data.
-        In a real implementation, this would connect to economic data APIs.
-        """
-        try:
-            # Generate country-specific economic data
-            dates = pd.date_range(end=datetime.now(), periods=60, freq='M')
-            
-            if country == 'India':
-                economic_data = pd.DataFrame({
-                    'Date': dates,
-                    'GDP_Growth': np.random.normal(6.5, 1.2, len(dates)),
-                    'CPI_Inflation': np.random.normal(5.8, 1.0, len(dates)),
-                    'Unemployment_Rate': np.random.normal(7.2, 1.0, len(dates)),
-                    'Repo_Rate': np.random.normal(6.0, 0.8, len(dates)),
-                    'Industrial_Production': np.random.normal(4.2, 2.0, len(dates)),
-                    'Forex_Reserves': np.random.normal(600, 20, len(dates))
-                })
-            elif country == 'US':
-                economic_data = pd.DataFrame({
-                    'Date': dates,
-                    'GDP_Growth': np.random.normal(2.5, 1.0, len(dates)),
-                    'Inflation': np.random.normal(3.0, 0.8, len(dates)),
-                    'Unemployment': np.random.normal(4.0, 1.0, len(dates)),
-                    'Interest_Rate': np.random.normal(5.0, 0.5, len(dates)),
-                    'Consumer_Confidence': np.random.normal(100, 15, len(dates))
-                })
-            elif country == 'UK':
-                economic_data = pd.DataFrame({
-                    'Date': dates,
-                    'GDP_Growth': np.random.normal(1.8, 1.2, len(dates)),
-                    'Inflation_Rate': np.random.normal(2.1, 0.9, len(dates)),
-                    'Unemployment': np.random.normal(3.8, 0.8, len(dates)),
-                    'Bank_Rate': np.random.normal(5.25, 0.6, len(dates))
-                })
-            else:
-                # Default to US data
-                economic_data = pd.DataFrame({
-                    'Date': dates,
-                    'GDP_Growth': np.random.normal(2.5, 1.0, len(dates)),
-                    'Inflation': np.random.normal(3.0, 0.8, len(dates)),
-                    'Unemployment': np.random.normal(4.0, 1.0, len(dates)),
-                    'Interest_Rate': np.random.normal(5.0, 0.5, len(dates))
-                })
-            
-            economic_data.set_index('Date', inplace=True)
-            return economic_data
-            
-        except Exception as e:
-            print(f"Error fetching economic data: {e}")
-            return pd.DataFrame()
-    
-    def collect_social_media_data(self, query, limit=100):
-        """
-        Collect social media data for sentiment analysis.
-        This is a placeholder for social media API integration.
-        
-        Args:
-            query (str): Search query
-            limit (int): Number of posts to collect
-        
-        Returns:
-            list: List of text posts
-        """
-        # Placeholder implementation
-        # In real implementation, integrate with Twitter API, Reddit API, etc.
-        
-        sample_posts = [
-            f"Great product! Love the {query} experience!",
-            f"Not satisfied with {query}. Poor quality.",
-            f"Amazing {query}! Highly recommend to everyone.",
-            f"Average {query}, nothing special but works fine.",
-            f"Terrible {query} experience. Would not buy again.",
-            f"Outstanding {query} quality! Best purchase ever!",
-            f"Disappointing {query}. Expected much better.",
-            f"Excellent {query} service! Five stars!",
-            f"Mediocre {query}. Price is too high for quality.",
-            f"Perfect {query}! Exactly what I needed."
+        if NEWS_API_KEY:
+            try:
+                resp = _retry(
+                    requests.get,
+                    "https://newsapi.org/v2/everything",
+                    params={
+                        "q": query,
+                        "sortBy": "publishedAt",
+                        "pageSize": limit,
+                        "language": "en",
+                        "apiKey": NEWS_API_KEY,
+                    },
+                    timeout=10,
+                )
+                resp.raise_for_status()
+                articles = resp.json().get("articles", [])
+                return [
+                    {
+                        "title": a.get("title", ""),
+                        "description": a.get("description", ""),
+                        "url": a.get("url", "#"),
+                        "published_at": a.get("publishedAt", ""),
+                        "source": a.get("source", {}).get("name", ""),
+                    }
+                    for a in articles
+                ]
+            except Exception as exc:
+                logger.warning(f"NewsAPI request failed: {exc}. Using sample headlines.")
+
+        # ── Sample headlines (no API key required) ───────────────────────
+        return self._sample_headlines(query, limit)
+
+    def _sample_headlines(self, query: str, limit: int) -> List[Dict]:
+        templates = [
+            f"{query} shares rally on strong quarterly earnings",
+            f"Analysts upgrade {query} citing robust demand outlook",
+            f"{query} faces headwinds amid global supply-chain disruptions",
+            f"Institutional investors increase stake in {query}",
+            f"{query} announces new product line, market reacts positively",
+            f"Regulatory concerns weigh on {query} stock",
+            f"{query} beats revenue estimates for the third consecutive quarter",
+            f"Short sellers increase bets against {query}",
+            f"{query} management signals optimism about H2 growth",
+            f"Dividend hike from {query} boosts investor confidence",
         ]
-        
-        # Return random sample of posts
-        import random
-        return random.sample(sample_posts, min(limit, len(sample_posts)))
-    
-    def validate_data_quality(self, df):
-        """
-        Validate data quality and return quality metrics.
-        
-        Args:
-            df (pd.DataFrame): Data to validate
-        
-        Returns:
-            dict: Data quality metrics
-        """
-        quality_metrics = {
-            'total_rows': len(df),
-            'total_columns': len(df.columns),
-            'missing_values': df.isnull().sum().sum(),
-            'missing_percentage': (df.isnull().sum().sum() / (len(df) * len(df.columns))) * 100,
-            'duplicate_rows': df.duplicated().sum(),
-            'numeric_columns': len(df.select_dtypes(include=[np.number]).columns),
-            'categorical_columns': len(df.select_dtypes(include=['object']).columns),
-            'date_columns': len(df.select_dtypes(include=['datetime64']).columns)
-        }
-        
-        # Check for outliers in numeric columns
+        return [
+            {"title": t, "description": "", "url": "#", "published_at": "", "source": "Sample"}
+            for t in random.sample(templates, min(limit, len(templates)))
+        ]
+
+    # ── Economic Indicators ─────────────────────────────────────────────────
+
+    def get_economic_indicators(self, country: str = "India") -> pd.DataFrame:
+        """Return simulated 5-year monthly economic indicators for *country*."""
+        dates = pd.date_range(end=datetime.now(), periods=60, freq="ME")
+        params = {
+            "India":   dict(GDP=6.5, Inflation=5.8, Unemployment=7.2, Policy_Rate=6.5,  Industrial_Production=4.2),
+            "US":      dict(GDP=2.5, Inflation=3.0, Unemployment=4.0, Policy_Rate=5.25, Consumer_Confidence=100),
+            "UK":      dict(GDP=1.8, Inflation=2.1, Unemployment=3.8, Policy_Rate=5.25),
+            "Germany": dict(GDP=1.2, Inflation=2.4, Unemployment=5.5, Policy_Rate=4.5),
+            "Japan":   dict(GDP=1.0, Inflation=2.8, Unemployment=2.6, Policy_Rate=0.1),
+        }.get(country, dict(GDP=2.5, Inflation=3.0, Unemployment=4.0, Policy_Rate=5.0))
+
+        rows = {}
+        for indicator, mean_val in params.items():
+            rows[indicator] = np.random.normal(mean_val, mean_val * 0.1, len(dates)).round(2)
+
+        return pd.DataFrame(rows, index=dates)
+
+    # ── Data Quality ────────────────────────────────────────────────────────
+
+    def validate_data_quality(self, df: pd.DataFrame) -> Dict:
+        """Return a summary of data quality metrics."""
         numeric_cols = df.select_dtypes(include=[np.number]).columns
-        outlier_counts = {}
-        
+        outlier_counts: Dict[str, int] = {}
+
         for col in numeric_cols:
-            Q1 = df[col].quantile(0.25)
-            Q3 = df[col].quantile(0.75)
-            IQR = Q3 - Q1
-            lower_bound = Q1 - 1.5 * IQR
-            upper_bound = Q3 + 1.5 * IQR
-            outliers = ((df[col] < lower_bound) | (df[col] > upper_bound)).sum()
-            outlier_counts[col] = outliers
-        
-        quality_metrics['outliers_by_column'] = outlier_counts
-        quality_metrics['total_outliers'] = sum(outlier_counts.values())
-        
-        return quality_metrics
-    
-    def preprocess_raw_data(self, df):
-        """
-        Basic preprocessing for raw data.
-        
-        Args:
-            df (pd.DataFrame): Raw data
-        
-        Returns:
-            pd.DataFrame: Preprocessed data
-        """
-        processed_df = df.copy()
-        
-        # Handle missing values
-        numeric_cols = processed_df.select_dtypes(include=[np.number]).columns
-        categorical_cols = processed_df.select_dtypes(include=['object']).columns
-        
-        # Fill numeric missing values with median
-        for col in numeric_cols:
-            processed_df[col].fillna(processed_df[col].median(), inplace=True)
-        
-        # Fill categorical missing values with mode
-        for col in categorical_cols:
-            mode_value = processed_df[col].mode().iloc[0] if not processed_df[col].mode().empty else 'Unknown'
-            processed_df[col].fillna(mode_value, inplace=True)
-        
-        # Remove duplicates
-        processed_df.drop_duplicates(inplace=True)
-        
-        # Basic outlier treatment for numeric columns
-        for col in numeric_cols:
-            Q1 = processed_df[col].quantile(0.25)
-            Q3 = processed_df[col].quantile(0.75)
-            IQR = Q3 - Q1
-            lower_bound = Q1 - 1.5 * IQR
-            upper_bound = Q3 + 1.5 * IQR
-            
-            # Cap outliers instead of removing them
-            processed_df[col] = processed_df[col].clip(lower=lower_bound, upper=upper_bound)
-        
-        return processed_df
+            q1, q3 = df[col].quantile([0.25, 0.75])
+            iqr = q3 - q1
+            outlier_counts[col] = int(
+                ((df[col] < q1 - 1.5 * iqr) | (df[col] > q3 + 1.5 * iqr)).sum()
+            )
+
+        return {
+            "total_rows":          len(df),
+            "total_columns":       len(df.columns),
+            "missing_values":      int(df.isnull().sum().sum()),
+            "missing_percentage":  round(df.isnull().sum().sum() / df.size * 100, 2),
+            "duplicate_rows":      int(df.duplicated().sum()),
+            "numeric_columns":     len(numeric_cols),
+            "categorical_columns": len(df.select_dtypes(include=["object"]).columns),
+            "outliers_by_column":  outlier_counts,
+            "total_outliers":      sum(outlier_counts.values()),
+        }
+
+    def preprocess_raw_data(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Clean and cap outliers in a DataFrame."""
+        processed = df.copy()
+        num_cols = processed.select_dtypes(include=[np.number]).columns
+        cat_cols = processed.select_dtypes(include=["object"]).columns
+
+        processed[num_cols] = processed[num_cols].fillna(processed[num_cols].median())
+        for col in cat_cols:
+            mode = processed[col].mode()
+            processed[col] = processed[col].fillna(mode.iloc[0] if not mode.empty else "Unknown")
+
+        processed.drop_duplicates(inplace=True)
+
+        for col in num_cols:
+            q1, q3 = processed[col].quantile([0.25, 0.75])
+            iqr = q3 - q1
+            processed[col] = processed[col].clip(q1 - 1.5 * iqr, q3 + 1.5 * iqr)
+
+        return processed

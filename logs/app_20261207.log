@@ -1,0 +1,2 @@
+[2026-12-07 15:13:16,256] INFO     forecasting_models – Linear: R²=0.997  MAPE=0.61%
+[2026-12-07 15:13:16,404] INFO     forecasting_models – RandomForest: MAPE=0.29%

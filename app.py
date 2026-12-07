@@ -1,1108 +1,845 @@
-import streamlit as st
-import pandas as pd
+"""
+app.py – AI Trend Analyst  v2.0
+────────────────────────────────
+A production-grade Streamlit dashboard for market trend analysis.
+
+Pages
+─────
+  🏠 Home              – Overview, data upload, quick-start
+  📈 Market Forecast   – Multi-model time-series forecasting
+  📊 Stock Analysis    – Technical indicators, VCP, trend signals
+  👥 Segmentation      – RFM + behavioural K-Means clustering
+  💭 Sentiment         – Transformer-based text / news sentiment
+  📰 News Pulse        – Live news headlines + bulk sentiment scan
+  🌐 Economy           – Country macro-economic indicators
+  ⚙️  Settings          – Model parameters, export controls
+"""
+
+import io
+import warnings
+
 import numpy as np
+import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-import yfinance as yf
+import streamlit as st
 from datetime import datetime, timedelta
-import warnings
-warnings.filterwarnings('ignore')
+from plotly.subplots import make_subplots
 
-# Import custom modules
+warnings.filterwarnings("ignore")
+
+# ── Project modules ──────────────────────────────────────────────────────────
+from config import APP_TITLE, APP_VERSION, APP_ICON, COLORS
 from data_collector import DataCollector
 from forecasting_models import TimeSeriesForecaster
 from clustering_analysis import CustomerSegmentation
 from sentiment_analyzer import MarketSentimentAnalyzer
-from utils.visualization import create_trend_chart, create_cluster_visualization
 from utils.data_preprocessor import DataPreprocessor
+from utils.visualization import create_trend_chart, create_cluster_visualization
+from utils.logger import get_logger
 
-# Configure Streamlit page
+logger = get_logger(__name__)
+
+# ── Page config ──────────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="🚀 AI Market Trend Analysis",
-    page_icon="📊",
+    page_title=f"{APP_ICON} {APP_TITLE}",
+    page_icon=APP_ICON,
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
+    menu_items={"About": f"**{APP_TITLE}** v{APP_VERSION} – by Parag Pardhi"},
 )
 
-# Custom CSS for better styling
-st.markdown("""
+# ── Custom CSS (dark professional theme) ─────────────────────────────────────
+st.markdown(
+    f"""
     <style>
-    .main-header {
-        font-size: 3rem;
-        font-weight: bold;
+    /* ── Global ── */
+    html, body, [class*="css"] {{
+        font-family: 'Inter', 'Segoe UI', sans-serif;
+    }}
+    .block-container {{ padding-top: 1.5rem; padding-bottom: 2rem; }}
+
+    /* ── Header ── */
+    .app-header {{
+        background: linear-gradient(135deg, {COLORS["gradient_start"]}, {COLORS["gradient_end"]});
+        padding: 2rem 2.5rem;
+        border-radius: 16px;
+        margin-bottom: 1.5rem;
         text-align: center;
-        color: #FF6B6B;
-        margin-bottom: 2rem;
-    }
-    .metric-card {
-        background-color: #f0f2f6;
-        padding: 1rem;
-        border-radius: 0.5rem;
-        border-left: 4px solid #FF6B6B;
-    }
+    }}
+    .app-header h1 {{ color: #fff; font-size: 2.6rem; font-weight: 800; margin: 0; }}
+    .app-header p  {{ color: rgba(255,255,255,.80); margin: 0.4rem 0 0; font-size: 1rem; }}
+
+    /* ── Metric cards ── */
+    .metric-card {{
+        background: {COLORS["surface"]};
+        border-radius: 12px;
+        padding: 1.25rem 1.5rem;
+        border-left: 4px solid {COLORS["primary"]};
+        margin-bottom: 1rem;
+    }}
+    .metric-card .label {{ color: {COLORS["muted"]}; font-size: .80rem; text-transform: uppercase; letter-spacing: .06em; }}
+    .metric-card .value {{ color: {COLORS["text"]};  font-size: 2rem; font-weight: 700; line-height: 1.1; }}
+    .metric-card .delta {{ color: {COLORS["positive"]}; font-size: .85rem; }}
+
+    /* ── Status badges ── */
+    .badge {{
+        display: inline-block; padding: .25rem .75rem;
+        border-radius: 999px; font-size: .78rem; font-weight: 600;
+    }}
+    .badge-green  {{ background: {COLORS["positive"]}22; color: {COLORS["positive"]}; }}
+    .badge-red    {{ background: {COLORS["negative"]}22; color: {COLORS["negative"]}; }}
+    .badge-yellow {{ background: {COLORS["neutral"]}22;  color: {COLORS["neutral"]}; }}
+    .badge-blue   {{ background: {COLORS["primary"]}22;  color: {COLORS["primary"]}; }}
+
+    /* ── Section headers ── */
+    .section-header {{
+        font-size: 1.4rem; font-weight: 700;
+        color: {COLORS["primary"]};
+        border-bottom: 2px solid {COLORS["primary"]}44;
+        padding-bottom: .4rem; margin: 1.5rem 0 1rem;
+    }}
+
+    /* ── Info box ── */
+    .info-box {{
+        background: {COLORS["primary"]}15;
+        border: 1px solid {COLORS["primary"]}44;
+        border-radius: 10px;
+        padding: 1rem 1.25rem;
+        margin-bottom: 1rem;
+    }}
+
+    /* ── Sidebar ── */
+    [data-testid="stSidebar"] {{
+        background: {COLORS["surface"]};
+    }}
+    [data-testid="stSidebar"] .stSelectbox label,
+    [data-testid="stSidebar"] .stRadio label {{
+        color: {COLORS["muted"]};
+        font-size: .82rem;
+        text-transform: uppercase;
+        letter-spacing: .05em;
+    }}
     </style>
-""", unsafe_allow_html=True)
-
-# Initialize session state
-if 'data_loaded' not in st.session_state:
-    st.session_state.data_loaded = False
-if 'analysis_complete' not in st.session_state:
-    st.session_state.analysis_complete = False
-
-# Main title
-st.markdown('<h1 class="main-header">🚀 AI Market Trend Analysis System</h1>', unsafe_allow_html=True)
-st.markdown("**Advanced AI-powered market analysis with forecasting, clustering, and sentiment insights**")
-st.markdown("---")
-
-# Sidebar for navigation
-st.sidebar.title("📊 Navigation")
-page = st.sidebar.selectbox(
-    "Choose Analysis Type",
-    ["🏠 Home", "📈 Market Forecasting", "👥 Customer Segmentation", "💭 Sentiment Analysis", "📊 Complete Dashboard"]
+    """,
+    unsafe_allow_html=True,
 )
 
-# Initialize components
-@st.cache_resource
-def load_components():
-    """Load and cache all AI components"""
-    data_collector = DataCollector()
-    forecaster = TimeSeriesForecaster()
-    segmentation = CustomerSegmentation()
-    sentiment_analyzer = MarketSentimentAnalyzer()
-    preprocessor = DataPreprocessor()
-    return data_collector, forecaster, segmentation, sentiment_analyzer, preprocessor
+
+# ── Session state initialisation ─────────────────────────────────────────────
+def _init_state():
+    defaults = {
+        "data":              None,
+        "stock_data":        None,
+        "analysis_done":     False,
+        "forecast_periods":  30,
+        "n_clusters":        5,
+        "selected_model":    "Prophet",
+        "stock_symbol":      "AAPL",
+        "time_period":       "1y",
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+_init_state()
+
+
+# ── Cached component loading ─────────────────────────────────────────────────
+@st.cache_resource(show_spinner="🔄 Loading AI components …")
+def _load_components():
+    return (
+        DataCollector(),
+        TimeSeriesForecaster(),
+        CustomerSegmentation(),
+        MarketSentimentAnalyzer(),
+        DataPreprocessor(),
+    )
 
 try:
-    data_collector, forecaster, segmentation, sentiment_analyzer, preprocessor = load_components()
-    st.sidebar.success("✅ AI Components Loaded!")
-except Exception as e:
-    st.sidebar.error(f"❌ Error loading components: {str(e)}")
+    collector, forecaster, segmenter, sentiment_model, preprocessor = _load_components()
+    _components_ok = True
+except Exception as exc:
+    st.error(f"❌ Failed to load AI components: {exc}")
+    _components_ok = False
     st.stop()
 
-# Home page
-if page == "🏠 Home":
-    st.header("Welcome to AI Market Trend Analysis")
-    
-    col1, col2, col3 = st.columns(3)
-    
-    with col1:
-        st.info("""
-        ### 📈 Market Forecasting
-        - Time series analysis using Prophet & ARIMA
-        - Demand prediction and trend identification
-        - Sales forecasting with confidence intervals
-        """)
-    
-    with col2:
-        st.info("""
-        ### 👥 Customer Segmentation
-        - K-Means clustering analysis
-        - Behavioral pattern identification
-        - RFM analysis for customer value
-        """)
-    
-    with col3:
-        st.info("""
-        ### 💭 Sentiment Analysis
-        - Market sentiment from social data
-        - Product review analysis
-        - Brand perception insights
-        """)
-    
-    # Sample data upload section
-    st.subheader("📁 Data Upload & Management")
-    
-    col_upload1, col_upload2 = st.columns(2)
-    
-    with col_upload1:
-        st.markdown("#### Upload Your Data")
-        uploaded_file = st.file_uploader(
-            "Choose CSV file",
-            type=['csv'],
-            help="Upload your market data (sales, customer, product information)"
-        )
-        
-        if uploaded_file is not None:
-            try:
-                df = pd.read_csv(uploaded_file)
-                st.success(f"✅ Data loaded: {df.shape[0]} rows, {df.shape[1]} columns")
-                st.session_state.uploaded_data = df
-                st.session_state.data_loaded = True
-                
-                with st.expander("Preview Data"):
-                    st.dataframe(df.head())
-                    
-            except Exception as e:
-                st.error(f"Error loading data: {str(e)}")
-    
-    with col_upload2:
-        st.markdown("#### Or Use Sample Dataset")
-        if st.button("📊 Load Sample Retail Data", type="primary"):
-            try:
-                sample_data = data_collector.load_sample_data()
-                st.session_state.sample_data = sample_data
-                st.session_state.data_loaded = True
-                st.success("✅ Sample data loaded successfully!")
-                
-                with st.expander("Preview Sample Data"):
-                    st.dataframe(sample_data.head())
-                    
-            except Exception as e:
-                st.error(f"Error loading sample data: {str(e)}")
-    
-    # Enhanced Market data with Indian market support
-    st.subheader("🌐 Real-time Market Data")
-    
-    # Market selection tabs
-    market_tab1, market_tab2 = st.tabs(["🇺🇸 Global Markets", "🇮🇳 Indian Markets"])
-    
-    with market_tab1:
-        st.markdown("#### Global Stock Markets")
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            stock_symbol = st.text_input("Enter stock symbol", value="AAPL", help="e.g., AAPL, GOOGL, TSLA")
-            search_query = st.text_input("🔍 Search Stocks", placeholder="Search by company name...")
-            
-            if search_query:
-                search_results = data_collector.search_stocks(search_query)
-                if search_results:
-                    selected_stock = st.selectbox(
-                        "Select from search results:",
-                        options=search_results,
-                        format_func=lambda x: f"{x['name']} ({x['symbol']}) - {x['market']}"
-                    )
-                    if selected_stock:
-                        stock_symbol = selected_stock['symbol']
-        
-        with col2:
-            time_period = st.selectbox("Time Period", ["1mo", "3mo", "6mo", "1y", "2y"], index=3)
-            
-        if st.button("📈 Fetch Global Stock Data"):
-            try:
-                with st.spinner("Fetching stock data..."):
-                    stock_data = data_collector.get_stock_data(stock_symbol, time_period)
-                    st.session_state.stock_data = stock_data
-                    st.success(f"✅ {stock_symbol} data fetched with VCP analysis!")
-                    
-                    # Display enhanced metrics
-                    if stock_data is not None:
-                        col1, col2, col3, col4, col5 = st.columns(5)
-                        
-                        current_price = stock_data['Close'].iloc[-1]
-                        daily_change = stock_data['Close'].iloc[-1] - stock_data['Close'].iloc[-2]
-                        daily_change_pct = (daily_change / stock_data['Close'].iloc[-2]) * 100
-                        current_trend = stock_data['Trend'].iloc[-1] if 'Trend' in stock_data.columns else 'N/A'
-                        vcp_signal = stock_data['VCP_Signal'].iloc[-1] if 'VCP_Signal' in stock_data.columns else False
-                        
-                        with col1:
-                            st.metric("Current Price", f"${current_price:.2f}")
-                        with col2:
-                            st.metric("Daily Change", f"{daily_change:.2f} ({daily_change_pct:+.1f}%)")
-                        with col3:
-                            st.metric("Volume", f"{stock_data['Volume'].iloc[-1]:,}")
-                        with col4:
-                            trend_color = "🟢" if current_trend == "Bullish" else "🔴" if current_trend == "Bearish" else "🟡"
-                            st.metric("Trend", f"{trend_color} {current_trend}")
-                        with col5:
-                            vcp_status = "✅ VCP Active" if vcp_signal else "❌ No VCP"
-                            st.metric("VCP Pattern", vcp_status)
-                    
-                    # Enhanced visualization with trend signals
-                    fig = go.Figure()
-                    
-                    # Main price line
-                    fig.add_trace(go.Scatter(
-                        x=stock_data.index,
-                        y=stock_data['Close'],
-                        mode='lines',
-                        name='Price',
-                        line=dict(color='blue', width=2)
-                    ))
-                    
-                    # Add moving averages if available
-                    if 'MA_20' in stock_data.columns:
-                        fig.add_trace(go.Scatter(
-                            x=stock_data.index,
-                            y=stock_data['MA_20'],
-                            mode='lines',
-                            name='MA 20',
-                            line=dict(color='orange', width=1)
-                        ))
-                    
-                    if 'MA_50' in stock_data.columns:
-                        fig.add_trace(go.Scatter(
-                            x=stock_data.index,
-                            y=stock_data['MA_50'],
-                            mode='lines',
-                            name='MA 50',
-                            line=dict(color='red', width=1)
-                        ))
-                    
-                    # Add trend signals
-                    if 'Golden_Cross' in stock_data.columns:
-                        golden_cross_points = stock_data[stock_data['Golden_Cross']]
-                        if not golden_cross_points.empty:
-                            fig.add_trace(go.Scatter(
-                                x=golden_cross_points.index,
-                                y=golden_cross_points['Close'],
-                                mode='markers',
-                                name='🟢 Bullish Signal',
-                                marker=dict(color='green', size=10, symbol='triangle-up')
-                            ))
-                    
-                    if 'Death_Cross' in stock_data.columns:
-                        death_cross_points = stock_data[stock_data['Death_Cross']]
-                        if not death_cross_points.empty:
-                            fig.add_trace(go.Scatter(
-                                x=death_cross_points.index,
-                                y=death_cross_points['Close'],
-                                mode='markers',
-                                name='🔴 Bearish Signal',
-                                marker=dict(color='red', size=10, symbol='triangle-down')
-                            ))
-                    
-                    fig.update_layout(
-                        title=f"{stock_symbol} - Technical Analysis with Trend Signals",
-                        xaxis_title="Date",
-                        yaxis_title="Price ($)",
-                        hovermode='x unified',
-                        height=500
-                    )
-                    
-                    st.plotly_chart(fig, use_container_width=True)
-                    
-            except Exception as e:
-                st.error(f"Error fetching stock data: {str(e)}")
-    
-    with market_tab2:
-        st.markdown("#### Indian Stock Markets (NSE)")
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            indian_stock = st.selectbox(
-                "Select Indian Stock",
-                options=list(data_collector.indian_stocks.keys()),
-                help="Popular Indian stocks from NSE"
-            )
-            indian_search = st.text_input("🔍 Search Indian Stocks", placeholder="Search Indian companies...")
-            
-            if indian_search:
-                indian_results = [stock for stock in data_collector.indian_stocks.keys() 
-                                if indian_search.upper() in stock]
-                if indian_results:
-                    indian_stock = st.selectbox("Search Results:", indian_results)
-        
-        with col2:
-            time_period_indian = st.selectbox("Time Period ", ["1mo", "3mo", "6mo", "1y", "2y"], index=3, key="indian_period")
-        
-        if st.button("📈 Fetch Indian Stock Data"):
-            try:
-                indian_symbol = data_collector.indian_stocks.get(indian_stock, f"{indian_stock}.NS")
-                with st.spinner("Fetching Indian stock data..."):
-                    stock_data = data_collector.get_stock_data(indian_symbol, time_period_indian)
-                    st.session_state.stock_data = stock_data
-                    st.success(f"✅ {indian_stock} data fetched with VCP analysis!")
-                    
-                    # Display enhanced metrics for Indian stocks
-                    if stock_data is not None:
-                        col1, col2, col3, col4, col5 = st.columns(5)
-                        
-                        current_price = stock_data['Close'].iloc[-1]
-                        daily_change = stock_data['Close'].iloc[-1] - stock_data['Close'].iloc[-2]
-                        daily_change_pct = (daily_change / stock_data['Close'].iloc[-2]) * 100
-                        current_trend = stock_data['Trend'].iloc[-1] if 'Trend' in stock_data.columns else 'N/A'
-                        vcp_signal = stock_data['VCP_Signal'].iloc[-1] if 'VCP_Signal' in stock_data.columns else False
-                        
-                        with col1:
-                            st.metric("Current Price", f"₹{current_price:.2f}")
-                        with col2:
-                            st.metric("Daily Change", f"₹{daily_change:.2f} ({daily_change_pct:+.1f}%)")
-                        with col3:
-                            st.metric("Volume", f"{stock_data['Volume'].iloc[-1]:,}")
-                        with col4:
-                            trend_color = "🟢" if current_trend == "Bullish" else "🔴" if current_trend == "Bearish" else "🟡"
-                            st.metric("Trend", f"{trend_color} {current_trend}")
-                        with col5:
-                            vcp_status = "✅ VCP Active" if vcp_signal else "❌ No VCP"
-                            st.metric("VCP Pattern", vcp_status)
-                    
-                    # Same enhanced visualization for Indian stocks
-                    fig = go.Figure()
-                    
-                    fig.add_trace(go.Scatter(
-                        x=stock_data.index,
-                        y=stock_data['Close'],
-                        mode='lines',
-                        name='Price',
-                        line=dict(color='blue', width=2)
-                    ))
-                    
-                    if 'MA_20' in stock_data.columns:
-                        fig.add_trace(go.Scatter(
-                            x=stock_data.index,
-                            y=stock_data['MA_20'],
-                            mode='lines',
-                            name='MA 20',
-                            line=dict(color='orange', width=1)
-                        ))
-                    
-                    if 'MA_50' in stock_data.columns:
-                        fig.add_trace(go.Scatter(
-                            x=stock_data.index,
-                            y=stock_data['MA_50'],
-                            mode='lines',
-                            name='MA 50',
-                            line=dict(color='red', width=1)
-                        ))
-                    
-                    fig.update_layout(
-                        title=f"{indian_stock} ({indian_symbol}) - Technical Analysis",
-                        xaxis_title="Date",
-                        yaxis_title="Price (₹)",
-                        hovermode='x unified',
-                        height=500
-                    )
-                    
-                    st.plotly_chart(fig, use_container_width=True)
-                    
-            except Exception as e:
-                st.error(f"Error fetching Indian stock data: {str(e)}")
-    
-    # Enhanced Economic Indicators Section
-    st.subheader("🏛️ Enhanced Economic Indicators")
-    
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        selected_country = st.selectbox(
-            "🌍 Select Country",
-            options=['US', 'India', 'UK', 'Germany', 'Japan'],
-            help="Choose country for economic indicators"
-        )
-    
-    with col2:
-        indicator_search = st.text_input("🔍 Search Indicators", placeholder="Search economic indicators...")
-    
-    if st.button("📊 Load Enhanced Economic Data"):
-        try:
-            with st.spinner("Loading economic indicators..."):
-                economic_data = data_collector.get_economic_indicators(selected_country)
-                st.session_state.economic_data = economic_data
-                st.success(f"✅ Economic data for {selected_country} loaded!")
-                
-                # Show key metrics based on country
-                if not economic_data.empty:
-                    metrics = economic_data.iloc[-1]
-                    cols = st.columns(len(economic_data.columns))
-                    
-                    for i, col_name in enumerate(economic_data.columns):
-                        with cols[i]:
-                            value = metrics.get(col_name, 0)
-                            st.metric(
-                                col_name.replace('_', ' ').title(),
-                                f"{value:.2f}%"
-                            )
-                    
-                    # Enhanced economic indicators chart
-                    fig = make_subplots(
-                        rows=2, cols=2,
-                        subplot_titles=[col.replace('_', ' ').title() for col in economic_data.columns[:4]]
-                    )
-                    
-                    for i, col in enumerate(economic_data.columns[:4]):
-                        row = (i // 2) + 1
-                        col_pos = (i % 2) + 1
-                        
-                        fig.add_trace(
-                            go.Scatter(
-                                x=economic_data.index,
-                                y=economic_data[col],
-                                name=col.replace('_', ' ').title(),
-                                mode='lines+markers'
-                            ),
-                            row=row, col=col_pos
-                        )
-                    
-                    fig.update_layout(
-                        height=600,
-                        showlegend=False,
-                        title=f"Economic Indicators - {selected_country}"
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
-                        
-        except Exception as e:
-            st.error(f"Error loading economic data: {str(e)}")
 
-# Market Forecasting page
-elif page == "📈 Market Forecasting":
-    st.header("📈 Market Forecasting & Trend Analysis")
-    
-    if not st.session_state.data_loaded:
-        st.warning("⚠️ Please load data from the Home page first!")
-        st.stop()
-    
-    # Get available data
-    data_source = st.selectbox(
-        "Select data source:",
-        ["Sample Data", "Uploaded Data", "Stock Data"]
+# ── Sidebar navigation ────────────────────────────────────────────────────────
+PAGES = [
+    "🏠 Home",
+    "📈 Market Forecast",
+    "📊 Stock Analysis",
+    "👥 Customer Segmentation",
+    "💭 Sentiment Analysis",
+    "📰 News Pulse",
+    "🌐 Economy Dashboard",
+    "⚙️  Settings & Export",
+]
+
+with st.sidebar:
+    st.markdown(
+        f"""
+        <div style='text-align:center; padding: 0.5rem 0 1.5rem;'>
+            <span style='font-size:2.5rem;'>{APP_ICON}</span>
+            <p style='margin:0; font-weight:700; color:{COLORS["primary"]};'>{APP_TITLE}</p>
+            <p style='margin:0; font-size:.72rem; color:{COLORS["muted"]};'>v{APP_VERSION}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    
-    if data_source == "Sample Data" and 'sample_data' in st.session_state:
-        df = st.session_state.sample_data
-    elif data_source == "Uploaded Data" and 'uploaded_data' in st.session_state:
-        df = st.session_state.uploaded_data
-    elif data_source == "Stock Data" and 'stock_data' in st.session_state:
-        df = st.session_state.stock_data
-    else:
-        st.error("Selected data source not available!")
-        st.stop()
-    
-    # Preprocessing
-    st.subheader("🔧 Data Preprocessing")
-    with st.expander("Data Preparation Steps"):
-        processed_data = preprocessor.prepare_time_series_data(df)
-        st.success("✅ Data preprocessing completed")
-        
-        col_info1, col_info2, col_info3 = st.columns(3)
-        with col_info1:
-            st.metric("Total Records", len(processed_data))
-        with col_info2:
-            st.metric("Date Range", f"{processed_data.index.min().strftime('%Y-%m-%d')} to {processed_data.index.max().strftime('%Y-%m-%d')}")
-        with col_info3:
-            st.metric("Missing Values", processed_data.isnull().sum().sum())
-    
-    # Model selection and parameters
-    st.subheader("🤖 Forecasting Configuration")
-    
-    col_model1, col_model2 = st.columns(2)
-    
-    with col_model1:
-        model_type = st.selectbox(
-            "Select forecasting model:",
-            ["Prophet", "ARIMA", "Linear Regression", "Random Forest"]
-        )
-        
-        forecast_periods = st.slider("Forecast periods (days)", 30, 365, 90)
-        
-    with col_model2:
-        target_column = st.selectbox(
-            "Select target variable:",
-            processed_data.select_dtypes(include=[np.number]).columns.tolist()
-        )
-        
-        include_seasonality = st.checkbox("Include seasonality", value=True)
-    
-    # Run forecasting
-    if st.button("🚀 Run Forecasting Analysis", type="primary"):
-        try:
-            with st.spinner("Training forecasting model..."):
-                # Prepare data for forecasting
-                y = processed_data[target_column]
-                
-                # Generate forecast
-                if model_type == "Prophet":
-                    forecast_result = forecaster.prophet_forecast(y, forecast_periods, include_seasonality)
-                elif model_type == "ARIMA":
-                    forecast_result = forecaster.arima_forecast(y, forecast_periods)
-                elif model_type == "Linear Regression":
-                    forecast_result = forecaster.linear_forecast(y, forecast_periods)
-                else:  # Random Forest
-                    forecast_result = forecaster.random_forest_forecast(y, forecast_periods)
-                
-                st.session_state.forecast_result = forecast_result
-                st.success("✅ Forecasting completed!")
-                
-                # Display results
-                st.subheader("📊 Forecasting Results")
-                
-                # Metrics
-                col_metric1, col_metric2, col_metric3, col_metric4 = st.columns(4)
-                
-                with col_metric1:
-                    st.metric("Model Type", model_type)
-                with col_metric2:
-                    st.metric("MAPE", f"{forecast_result['metrics']['mape']:.2f}%")
-                with col_metric3:
-                    st.metric("RMSE", f"{forecast_result['metrics']['rmse']:.2f}")
-                with col_metric4:
-                    trend = "📈 Upward" if forecast_result['forecast'].iloc[-1] > forecast_result['forecast'].iloc[0] else "📉 Downward"
-                    st.metric("Trend Direction", trend)
-                
-                # Visualization
-                fig = create_trend_chart(
-                    historical_data=y,
-                    forecast_data=forecast_result['forecast'],
-                    title=f"{target_column} Forecast - {model_type}"
-                )
-                st.plotly_chart(fig, use_container_width=True)
-                
-                # Insights
-                st.subheader("💡 Key Insights")
-                
-                insights = forecaster.generate_insights(y, forecast_result['forecast'])
-                for insight in insights:
-                    st.info(f"📝 {insight}")
-                
-                # Download forecast
-                csv_data = pd.concat([
-                    pd.DataFrame({'Type': 'Historical', 'Date': y.index, 'Value': y.values}),
-                    pd.DataFrame({'Type': 'Forecast', 'Date': forecast_result['forecast'].index, 'Value': forecast_result['forecast'].values})
-                ])
-                
-                st.download_button(
-                    label="📥 Download Forecast Data",
-                    data=csv_data.to_csv(index=False).encode('utf-8'),
-                    file_name=f"forecast_{model_type}_{datetime.now().strftime('%Y%m%d')}.csv",
-                    mime="text/csv"
-                )
-                
-        except Exception as e:
-            st.error(f"Error in forecasting: {str(e)}")
-
-# Customer Segmentation page
-elif page == "👥 Customer Segmentation":
-    st.header("👥 Customer Segmentation Analysis")
-    
-    if not st.session_state.data_loaded:
-        st.warning("⚠️ Please load data from the Home page first!")
-        st.stop()
-    
-    # Get available data
-    if 'sample_data' in st.session_state:
-        df = st.session_state.sample_data
-    elif 'uploaded_data' in st.session_state:
-        df = st.session_state.uploaded_data
-    else:
-        st.error("No customer data available!")
-        st.stop()
-    
-    st.subheader("🔧 Segmentation Configuration")
-    
-    col_seg1, col_seg2 = st.columns(2)
-    
-    with col_seg1:
-        segmentation_type = st.selectbox(
-            "Segmentation approach:",
-            ["RFM Analysis", "Behavioral Clustering", "Demographic Clustering"]
-        )
-        
-        n_clusters = st.slider("Number of clusters", 2, 10, 5)
-    
-    with col_seg2:
-        if segmentation_type == "RFM Analysis":
-            st.info("📊 RFM Analysis segments customers based on:\n- Recency: How recently they purchased\n- Frequency: How often they purchase\n- Monetary: How much they spend")
-        elif segmentation_type == "Behavioral Clustering":
-            st.info("🎯 Behavioral clustering groups customers by:\n- Purchase patterns\n- Product preferences\n- Seasonal behavior")
-        else:
-            st.info("👤 Demographic clustering groups by:\n- Age groups\n- Geographic location\n- Income levels")
-    
-    # Feature selection
-    st.subheader("🎛️ Feature Selection")
-    
-    numeric_columns = df.select_dtypes(include=[np.number]).columns.tolist()
-    categorical_columns = df.select_dtypes(include=['object']).columns.tolist()
-    
-    col_feat1, col_feat2 = st.columns(2)
-    
-    with col_feat1:
-        selected_numeric = st.multiselect(
-            "Select numeric features:",
-            numeric_columns,
-            default=numeric_columns[:3] if len(numeric_columns) >= 3 else numeric_columns
-        )
-    
-    with col_feat2:
-        selected_categorical = st.multiselect(
-            "Select categorical features (optional):",
-            categorical_columns,
-            default=[]
-        )
-    
-    if st.button("🎯 Run Customer Segmentation", type="primary"):
-        try:
-            with st.spinner("Performing customer segmentation..."):
-                # Prepare features
-                features = selected_numeric + selected_categorical
-                
-                if not features:
-                    st.error("Please select at least one feature!")
-                    st.stop()
-                
-                # Run segmentation
-                if segmentation_type == "RFM Analysis":
-                    result = segmentation.rfm_analysis(df, n_clusters)
-                elif segmentation_type == "Behavioral Clustering":
-                    result = segmentation.behavioral_clustering(df[features], n_clusters)
-                else:
-                    result = segmentation.demographic_clustering(df[features], n_clusters)
-                
-                st.session_state.segmentation_result = result
-                st.success("✅ Customer segmentation completed!")
-                
-                # Display results
-                st.subheader("📊 Segmentation Results")
-                
-                # Cluster distribution
-                cluster_counts = result['labels'].value_counts().sort_index()
-                
-                col_dist1, col_dist2 = st.columns(2)
-                
-                with col_dist1:
-                    fig_pie = px.pie(
-                        values=cluster_counts.values,
-                        names=[f"Cluster {i}" for i in cluster_counts.index],
-                        title="Customer Distribution by Cluster"
-                    )
-                    st.plotly_chart(fig_pie, use_container_width=True)
-                
-                with col_dist2:
-                    st.subheader("📈 Cluster Statistics")
-                    for cluster_id, count in cluster_counts.items():
-                        percentage = (count / len(result['labels'])) * 100
-                        st.metric(f"Cluster {cluster_id}", f"{count} customers ({percentage:.1f}%)")
-                
-                # Cluster visualization
-                if len(selected_numeric) >= 2:
-                    fig_scatter = create_cluster_visualization(
-                        df[selected_numeric[:2]], 
-                        result['labels'],
-                        selected_numeric[:2]
-                    )
-                    st.plotly_chart(fig_scatter, use_container_width=True)
-                
-                # Cluster profiles
-                st.subheader("👤 Cluster Profiles")
-                
-                for cluster_id in sorted(result['labels'].unique()):
-                    with st.expander(f"Cluster {cluster_id} Profile"):
-                        cluster_data = df[result['labels'] == cluster_id]
-                        
-                        col_prof1, col_prof2 = st.columns(2)
-                        
-                        with col_prof1:
-                            st.write("**Numeric Features:**")
-                            for col in selected_numeric:
-                                if col in cluster_data.columns:
-                                    mean_val = cluster_data[col].mean()
-                                    st.write(f"- {col}: {mean_val:.2f} (avg)")
-                        
-                        with col_prof2:
-                            st.write("**Categorical Features:**")
-                            for col in selected_categorical:
-                                if col in cluster_data.columns:
-                                    mode_val = cluster_data[col].mode().iloc[0] if not cluster_data[col].mode().empty else "N/A"
-                                    st.write(f"- {col}: {mode_val} (most common)")
-                
-                # Business insights
-                st.subheader("💡 Business Insights")
-                insights = segmentation.generate_insights(result, df)
-                for insight in insights:
-                    st.info(f"📝 {insight}")
-                
-                # Download segmentation results
-                result_df = df.copy()
-                result_df['Cluster'] = result['labels']
-                
-                st.download_button(
-                    label="📥 Download Segmentation Results",
-                    data=result_df.to_csv(index=False),
-                    file_name=f"customer_segmentation_{datetime.now().strftime('%Y%m%d')}.csv",
-                    mime="text/csv"
-                )
-                
-        except Exception as e:
-            st.error(f"Error in customer segmentation: {str(e)}")
-
-# Sentiment Analysis page
-elif page == "💭 Sentiment Analysis":
-    st.header("💭 Market Sentiment Analysis")
-    
-    st.subheader("📝 Text Input for Sentiment Analysis")
-    
-    # Single text analysis
-    col_sent1, col_sent2 = st.columns([2, 1])
-    
-    with col_sent1:
-        text_input = st.text_area(
-            "Enter text for sentiment analysis:",
-            height=120,
-            placeholder="Enter product reviews, social media posts, or market commentary...",
-            help="Analyze sentiment of market-related text"
-        )
-        
-        if st.button("🔍 Analyze Sentiment", type="primary"):
-            if text_input.strip():
-                try:
-                    with st.spinner("Analyzing sentiment..."):
-                        result = sentiment_analyzer.analyze_text(text_input)
-                        
-                        st.subheader("📊 Sentiment Analysis Results")
-                        
-                        col_res1, col_res2, col_res3 = st.columns(3)
-                        
-                        with col_res1:
-                            emoji = "😊" if result['sentiment'] == "POSITIVE" else "😞" if result['sentiment'] == "NEGATIVE" else "😐"
-                            st.success(f"{emoji} **{result['sentiment']}**")
-                        
-                        with col_res2:
-                            st.metric("Confidence", f"{result['confidence']:.1%}")
-                        
-                        with col_res3:
-                            st.metric("Processing Time", f"{result.get('processing_time', 0):.2f}s")
-                        
-                        # Sentiment distribution
-                        if 'scores' in result:
-                            st.subheader("📈 Sentiment Scores")
-                            scores_df = pd.DataFrame([result['scores']])
-                            fig_bar = px.bar(
-                                x=list(result['scores'].keys()),
-                                y=list(result['scores'].values()),
-                                title="Sentiment Score Distribution"
-                            )
-                            st.plotly_chart(fig_bar, use_container_width=True)
-                        
-                        # Explanation
-                        st.subheader("💡 Analysis Explanation")
-                        explanation = sentiment_analyzer.explain_sentiment(text_input, result)
-                        st.info(explanation)
-                        
-                except Exception as e:
-                    st.error(f"Error analyzing sentiment: {str(e)}")
-            else:
-                st.warning("Please enter some text to analyze!")
-    
-    with col_sent2:
-        st.subheader("📋 Quick Examples")
-        examples = [
-            ("Positive Review", "This product exceeded my expectations! Amazing quality and fast delivery. Highly recommend!"),
-            ("Negative Review", "Terrible experience. Product arrived damaged and customer service was unhelpful."),
-            ("Mixed Review", "The product is okay, nothing special. Price is fair but could be better quality."),
-            ("Market Bullish", "Strong earnings report shows positive market trends. Investors are optimistic about growth."),
-            ("Market Bearish", "Economic uncertainty and declining sales indicate potential market downturn ahead.")
-        ]
-        
-        for label, example in examples:
-            if st.button(label, key=f"example_{label}"):
-                st.session_state.example_text = example
-                st.rerun()
-        
-        if 'example_text' in st.session_state:
-            st.text_area("Selected example:", value=st.session_state.example_text, height=100, disabled=True)
-    
-    # Batch sentiment analysis
+    page = st.radio("Navigation", PAGES, label_visibility="collapsed")
     st.markdown("---")
-    st.subheader("📊 Batch Sentiment Analysis")
-    
-    col_batch1, col_batch2 = st.columns(2)
-    
-    with col_batch1:
-        batch_text = st.text_area(
-            "Enter multiple texts (one per line):",
-            height=150,
-            placeholder="""Great product, love it!
-Poor quality, not worth the money.
-Average experience, nothing special.
-Outstanding customer service!
-Disappointed with the delivery delay."""
-        )
-        
-        if st.button("📊 Analyze All Texts"):
-            if batch_text.strip():
-                try:
-                    texts = [line.strip() for line in batch_text.split('\n') if line.strip()]
-                    
-                    if texts:
-                        with st.spinner("Analyzing multiple texts..."):
-                            batch_results = sentiment_analyzer.analyze_batch(texts)
-                            
-                            st.subheader("📈 Batch Analysis Results")
-                            
-                            # Summary statistics
-                            positive_count = sum(1 for r in batch_results if r['sentiment'] == 'POSITIVE')
-                            negative_count = sum(1 for r in batch_results if r['sentiment'] == 'NEGATIVE')
-                            neutral_count = len(batch_results) - positive_count - negative_count
-                            avg_confidence = np.mean([r['confidence'] for r in batch_results])
-                            
-                            col_stat1, col_stat2, col_stat3, col_stat4 = st.columns(4)
-                            
-                            with col_stat1:
-                                st.metric("Total Texts", len(texts))
-                            with col_stat2:
-                                st.metric("😊 Positive", f"{positive_count} ({positive_count/len(texts)*100:.1f}%)")
-                            with col_stat3:
-                                st.metric("😞 Negative", f"{negative_count} ({negative_count/len(texts)*100:.1f}%)")
-                            with col_stat4:
-                                st.metric("Avg Confidence", f"{avg_confidence:.1%}")
-                            
-                            # Results table
-                            results_df = pd.DataFrame([
-                                {
-                                    'Text': text[:50] + "..." if len(text) > 50 else text,
-                                    'Sentiment': result['sentiment'],
-                                    'Confidence': f"{result['confidence']:.1%}",
-                                    'Full_Text': text
-                                }
-                                for text, result in zip(texts, batch_results)
-                            ])
-                            
-                            st.dataframe(results_df[['Text', 'Sentiment', 'Confidence']], use_container_width=True)
-                            
-                            # Download results
-                            csv_data = results_df.to_csv(index=False)
-                            st.download_button(
-                                label="📥 Download Sentiment Results",
-                                data=csv_data,
-                                file_name=f"sentiment_analysis_{datetime.now().strftime('%Y%m%d')}.csv",
-                                mime="text/csv"
-                            )
-                            
-                except Exception as e:
-                    st.error(f"Error in batch analysis: {str(e)}")
-            else:
-                st.warning("Please enter some texts to analyze!")
-    
-    with col_batch2:
-        st.info("""
-        ### 💡 Sentiment Analysis Features:
-        
-        **🎯 Capabilities:**
-        - Real-time sentiment classification
-        - Confidence score assessment
-        - Batch processing support
-        - Market-specific language understanding
-        
-        **📊 Use Cases:**
-        - Product review analysis
-        - Social media monitoring
-        - Market sentiment tracking
-        - Brand perception analysis
-        
-        **🔍 Technical Details:**
-        - Transformer-based models
-        - Multi-class sentiment classification
-        - Confidence intervals
-        - Explainable results
-        """)
+    st.markdown(
+        f"<p style='font-size:.72rem; color:{COLORS['muted']}; text-align:center;'>"
+        f"Built by <b>Parag Pardhi</b></p>",
+        unsafe_allow_html=True,
+    )
 
-# Complete Dashboard page
-elif page == "📊 Complete Dashboard":
-    st.header("📊 Complete Market Analysis Dashboard")
-    
-    if not st.session_state.data_loaded:
-        st.warning("⚠️ Please load data and run analyses from other pages first!")
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Helpers
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _badge(text: str, kind: str = "blue") -> str:
+    return f'<span class="badge badge-{kind}">{text}</span>'
+
+def _section(title: str):
+    st.markdown(f'<div class="section-header">{title}</div>', unsafe_allow_html=True)
+
+def _metric_card(label: str, value: str, delta: str = "", col=None):
+    html = f"""
+    <div class="metric-card">
+        <div class="label">{label}</div>
+        <div class="value">{value}</div>
+        {'<div class="delta">' + delta + '</div>' if delta else ''}
+    </div>"""
+    (col or st).markdown(html, unsafe_allow_html=True)
+
+def _df_to_csv(df: pd.DataFrame) -> bytes:
+    return df.to_csv().encode("utf-8")
+
+def _trend_color(trend: str) -> str:
+    return {"Bullish": "green", "Bearish": "red"}.get(trend, "yellow")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PAGE 1 – Home
+# ═══════════════════════════════════════════════════════════════════════════════
+if page == "🏠 Home":
+    st.markdown(
+        f"""
+        <div class="app-header">
+            <h1>{APP_ICON} {APP_TITLE}</h1>
+            <p>Advanced AI-powered market analysis · Forecasting · Segmentation · Sentiment</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # ── Feature cards ──
+    cols = st.columns(4)
+    features = [
+        ("📈", "Forecasting",    "Prophet, ARIMA, XGBoost, Random Forest"),
+        ("👥", "Segmentation",   "RFM analysis & behavioural K-Means"),
+        ("💭", "Sentiment",      "Transformer NLP on text & news"),
+        ("📊", "Technical TA",   "RSI, MACD, Bollinger Bands, VCP"),
+    ]
+    for col, (icon, title, desc) in zip(cols, features):
+        with col:
+            st.markdown(
+                f"""
+                <div class="info-box" style="text-align:center;">
+                    <div style="font-size:2rem;">{icon}</div>
+                    <b>{title}</b><br>
+                    <small>{desc}</small>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    st.markdown("---")
+
+    # ── Data upload ──
+    _section("📁 Data Management")
+    c1, c2 = st.columns(2)
+
+    with c1:
+        st.markdown("**Upload your CSV data**")
+        uploaded = st.file_uploader(
+            "Drop a CSV file here", type=["csv"],
+            help="Sales, customer transactions, or any tabular market data.",
+        )
+        if uploaded:
+            try:
+                df = pd.read_csv(uploaded)
+                st.success(f"✅ Loaded {df.shape[0]:,} rows × {df.shape[1]} columns")
+                st.session_state.data = df
+                with st.expander("Preview (first 5 rows)"):
+                    st.dataframe(df.head(), use_container_width=True)
+            except Exception as exc:
+                st.error(f"Error reading file: {exc}")
+
+    with c2:
+        st.markdown("**Or use the built-in sample dataset**")
+        if st.button("📊 Load Sample Retail Data", type="primary"):
+            with st.spinner("Generating sample data …"):
+                df = collector.load_sample_data()
+                st.session_state.data = df
+            st.success(f"✅ Sample dataset ready – {df.shape[0]:,} rows")
+            with st.expander("Preview"):
+                st.dataframe(df.head(), use_container_width=True)
+
+    if st.session_state.data is not None:
+        _section("📋 Dataset Summary")
+        df = st.session_state.data
+        qm = collector.validate_data_quality(df)
+
+        q1, q2, q3, q4 = st.columns(4)
+        _metric_card("Total Rows",       f"{qm['total_rows']:,}",    col=q1)
+        _metric_card("Columns",          str(qm["total_columns"]),   col=q2)
+        _metric_card("Missing Values",   f"{qm['missing_values']:,}", col=q3)
+        _metric_card("Duplicate Rows",   str(qm["duplicate_rows"]),  col=q4)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PAGE 2 – Market Forecast
+# ═══════════════════════════════════════════════════════════════════════════════
+elif page == "📈 Market Forecast":
+    _section("📈 Market Forecasting")
+
+    if st.session_state.data is None:
+        st.info("👆 Load a dataset on the Home page first, or use sample data below.")
+        if st.button("Load Sample Data"):
+            st.session_state.data = collector.load_sample_data()
+            st.rerun()
         st.stop()
-    
-    # Dashboard summary
-    st.subheader("🎯 Analysis Summary")
-    
-    col_dash1, col_dash2, col_dash3, col_dash4 = st.columns(4)
-    
-    with col_dash1:
-        data_status = "✅ Loaded" if st.session_state.data_loaded else "❌ Not loaded"
-        st.metric("Data Status", data_status)
-    
-    with col_dash2:
-        forecast_status = "✅ Complete" if 'forecast_result' in st.session_state else "⏳ Pending"
-        st.metric("Forecasting", forecast_status)
-    
-    with col_dash3:
-        segmentation_status = "✅ Complete" if 'segmentation_result' in st.session_state else "⏳ Pending"
-        st.metric("Segmentation", segmentation_status)
-    
-    with col_dash4:
-        sentiment_status = "✅ Available" if sentiment_analyzer else "❌ Error"
-        st.metric("Sentiment Engine", sentiment_status)
-    
-    # Integrated visualizations
-    if 'forecast_result' in st.session_state:
-        st.subheader("📈 Forecasting Dashboard")
-        
-        forecast_data = st.session_state.forecast_result
-        
-        # Create combined chart
-        fig = go.Figure()
-        
-        # Add historical data if available
-        if 'sample_data' in st.session_state:
-            historical = st.session_state.sample_data
-            if len(historical.select_dtypes(include=[np.number]).columns) > 0:
-                target_col = historical.select_dtypes(include=[np.number]).columns[0]
-                fig.add_trace(go.Scatter(
-                    x=historical.index if hasattr(historical.index, 'name') else range(len(historical)),
-                    y=historical[target_col] if target_col in historical.columns else historical.iloc[:, 0],
-                    mode='lines',
-                    name='Historical Data',
-                    line=dict(color='blue')
-                ))
-        
-        # Add forecast
-        fig.add_trace(go.Scatter(
-            x=forecast_data['forecast'].index,
-            y=forecast_data['forecast'].values,
-            mode='lines',
-            name='Forecast',
-            line=dict(color='red', dash='dash')
-        ))
-        
-        fig.update_layout(
-            title="Market Trend Forecast",
-            xaxis_title="Time Period",
-            yaxis_title="Value",
-            height=400
+
+    df = st.session_state.data
+    num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+    if not num_cols:
+        st.error("No numeric columns found in the dataset.")
+        st.stop()
+
+    # ── Controls ──
+    c1, c2, c3 = st.columns(3)
+    target_col  = c1.selectbox("Target variable", num_cols, index=0)
+    model_name  = c2.selectbox("Forecast model", ["Prophet", "ARIMA", "Random Forest", "XGBoost", "Linear"])
+    periods     = c3.slider("Forecast horizon (days)", 7, 180, 30)
+
+    include_seas = st.checkbox("Include seasonality (Prophet only)", value=True)
+
+    # ── Date detection ──
+    date_col = preprocessor._detect_date_column(df) if hasattr(preprocessor, "_detect_date_column") else None
+    if date_col:
+        ts = df.set_index(date_col)[target_col].dropna()
+    elif isinstance(df.index, pd.DatetimeIndex):
+        ts = df[target_col].dropna()
+    else:
+        ts = df[target_col].dropna()
+        ts.index = pd.date_range(end=datetime.now(), periods=len(ts), freq="D")
+
+    ts = ts.sort_index().asfreq("D").interpolate()
+
+    if st.button("🚀 Run Forecast", type="primary"):
+        with st.spinner(f"Running {model_name} model …"):
+            try:
+                if model_name == "Prophet":
+                    result = forecaster.prophet_forecast(ts, periods=periods, include_seasonality=include_seas)
+                elif model_name == "ARIMA":
+                    result = forecaster.arima_forecast(ts, periods=periods)
+                elif model_name == "Random Forest":
+                    result = forecaster.random_forest_forecast(ts, periods=periods)
+                elif model_name == "XGBoost":
+                    result = forecaster.xgboost_forecast(ts, periods=periods)
+                else:
+                    result = forecaster.linear_forecast(ts, periods=periods)
+            except Exception as exc:
+                st.error(f"Forecasting error: {exc}")
+                st.stop()
+
+        # ── Metrics row ──
+        m = result["metrics"]
+        mc1, mc2, mc3, mc4 = st.columns(4)
+        _metric_card("MAE",  f"{m['mae']:.2f}",  col=mc1)
+        _metric_card("RMSE", f"{m['rmse']:.2f}", col=mc2)
+        _metric_card("MAPE", f"{m['mape']:.2f}%", col=mc3)
+        _metric_card("Bias", f"{m['bias']:.2f}", col=mc4)
+
+        # ── Chart ──
+        ci = result.get("confidence_intervals")
+        fig = create_trend_chart(
+            historical_data=ts,
+            forecast_data=result["forecast"],
+            title=f"{model_name} Forecast – {target_col} ({periods}d)",
+            confidence_intervals=ci,
         )
-        
         st.plotly_chart(fig, use_container_width=True)
-        
-        # Key metrics
-        col_metric1, col_metric2, col_metric3 = st.columns(3)
-        
-        with col_metric1:
-            st.metric("Forecast Accuracy (MAPE)", f"{forecast_data['metrics']['mape']:.2f}%")
-        with col_metric2:
-            trend_direction = "📈 Upward" if forecast_data['forecast'].iloc[-1] > forecast_data['forecast'].iloc[0] else "📉 Downward"
-            st.metric("Trend Direction", trend_direction)
-        with col_metric3:
-            st.metric("Confidence Level", "High" if forecast_data['metrics']['mape'] < 10 else "Medium")
-    
-    if 'segmentation_result' in st.session_state:
-        st.subheader("👥 Customer Segmentation Overview")
-        
-        segmentation_data = st.session_state.segmentation_result
-        cluster_counts = segmentation_data['labels'].value_counts().sort_index()
-        
-        col_seg_dash1, col_seg_dash2 = st.columns(2)
-        
-        with col_seg_dash1:
-            # Cluster distribution pie chart
-            fig_pie = px.pie(
-                values=cluster_counts.values,
-                names=[f"Segment {i}" for i in cluster_counts.index],
-                title="Customer Segmentation Distribution"
+
+        # ── Insights ──
+        _section("💡 AI Insights")
+        for ins in forecaster.generate_insights(ts, result["forecast"]):
+            st.markdown(f"- {ins}")
+
+        # ── Model-specific extras ──
+        if model_name == "ARIMA" and "aic" in result:
+            st.info(f"ARIMA order: {result['order']}  |  AIC: {result['aic']:.1f}  |  BIC: {result['bic']:.1f}")
+        if model_name == "Linear":
+            st.info(f"Slope: {result['slope']:.4f}  |  R²: {result['r_squared']:.4f}")
+        if "feature_importance" in result:
+            fi = pd.Series(result["feature_importance"]).sort_values(ascending=False)
+            fig_fi = px.bar(fi, title="Feature Importance (lag days)", labels={"value": "Importance", "index": "Lag"})
+            st.plotly_chart(fig_fi, use_container_width=True)
+
+        # ── Download ──
+        csv = _df_to_csv(result["forecast"].reset_index().rename(columns={"index": "Date", 0: "Forecast"}))
+        st.download_button("⬇️ Download Forecast CSV", csv, "forecast.csv", "text/csv")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PAGE 3 – Stock Analysis
+# ═══════════════════════════════════════════════════════════════════════════════
+elif page == "📊 Stock Analysis":
+    _section("📊 Stock Technical Analysis")
+
+    tab_global, tab_india = st.tabs(["🌍 Global Markets", "🇮🇳 Indian Markets (NSE)"])
+
+    def _render_stock_analysis(symbol: str, period: str):
+        with st.spinner(f"Fetching {symbol} ({period}) …"):
+            data = collector.get_stock_data(symbol, period)
+        if data is None or data.empty:
+            st.error(f"No data returned for {symbol}.")
+            return
+
+        st.session_state.stock_data = data
+
+        # ── KPI row ──
+        price      = data["Close"].iloc[-1]
+        prev_price = data["Close"].iloc[-2]
+        chg        = price - prev_price
+        chg_pct    = chg / prev_price * 100
+        trend      = data.get("Trend", pd.Series(["Neutral"])).iloc[-1]
+        vcp        = bool(data.get("VCP_Signal", pd.Series([False])).iloc[-1])
+
+        k1, k2, k3, k4, k5 = st.columns(5)
+        _metric_card("Price",  f"${price:.2f}", f"{'▲' if chg>0 else '▼'} {chg_pct:.2f}%", k1)
+        _metric_card("RSI",    f"{data['RSI'].iloc[-1]:.1f}" if "RSI" in data else "N/A",     col=k2)
+        _metric_card("Trend",  trend,                                                          col=k3)
+        _metric_card("VCP",    "🟢 Active" if vcp else "⚪ None",                              col=k4)
+        _metric_card("ATR",    f"{data['ATR'].iloc[-1]:.2f}" if "ATR" in data else "N/A",     col=k5)
+
+        # ── Candlestick + Volume ──
+        fig = make_subplots(
+            rows=3, cols=1, shared_xaxes=True,
+            row_heights=[0.55, 0.25, 0.20],
+            subplot_titles=["Price & MAs", "Volume", "RSI"],
+        )
+
+        fig.add_trace(go.Candlestick(
+            x=data.index, open=data["Open"], high=data["High"],
+            low=data["Low"], close=data["Close"], name="OHLC",
+            increasing_line_color=COLORS["positive"],
+            decreasing_line_color=COLORS["negative"],
+        ), row=1, col=1)
+
+        for ma, color in [("MA_20", COLORS["primary"]), ("MA_50", COLORS["neutral"])]:
+            if ma in data.columns:
+                fig.add_trace(go.Scatter(
+                    x=data.index, y=data[ma], mode="lines",
+                    name=ma, line=dict(color=color, width=1.5),
+                ), row=1, col=1)
+
+        # Bollinger Bands
+        if "BB_Upper" in data.columns:
+            fig.add_trace(go.Scatter(
+                x=data.index, y=data["BB_Upper"],
+                mode="lines", name="BB Upper",
+                line=dict(color=COLORS["muted"], width=1, dash="dot"),
+                showlegend=False,
+            ), row=1, col=1)
+            fig.add_trace(go.Scatter(
+                x=data.index, y=data["BB_Lower"],
+                mode="lines", name="BB Band",
+                fill="tonexty",
+                fillcolor=f'{COLORS["muted"]}22',
+                line=dict(color=COLORS["muted"], width=1, dash="dot"),
+            ), row=1, col=1)
+
+        # Volume
+        colors_vol = [COLORS["positive"] if c >= o else COLORS["negative"]
+                      for c, o in zip(data["Close"], data["Open"])]
+        fig.add_trace(go.Bar(
+            x=data.index, y=data["Volume"], name="Volume",
+            marker_color=colors_vol,
+        ), row=2, col=1)
+
+        # RSI
+        if "RSI" in data.columns:
+            fig.add_trace(go.Scatter(
+                x=data.index, y=data["RSI"], mode="lines",
+                name="RSI", line=dict(color=COLORS["secondary"], width=1.5),
+            ), row=3, col=1)
+            for level, color in [(70, COLORS["negative"]), (30, COLORS["positive"])]:
+                fig.add_hline(y=level, line_dash="dash", line_color=color, row=3, col=1)
+
+        fig.update_layout(
+            title=f"{symbol} – Technical Analysis",
+            height=700, xaxis_rangeslider_visible=False,
+            legend=dict(orientation="h", y=1.02),
+            showlegend=True,
+        )
+        st.plotly_chart(fig, use_container_width=True)
+
+        # ── MACD ──
+        if "MACD" in data.columns:
+            with st.expander("📉 MACD Chart"):
+                fig_macd = go.Figure()
+                fig_macd.add_trace(go.Scatter(x=data.index, y=data["MACD"], name="MACD", line=dict(color=COLORS["primary"])))
+                fig_macd.add_trace(go.Scatter(x=data.index, y=data["MACD_Signal"], name="Signal", line=dict(color=COLORS["neutral"])))
+                fig_macd.add_trace(go.Bar(x=data.index, y=data["MACD_Hist"], name="Histogram",
+                                          marker_color=[COLORS["positive"] if v >= 0 else COLORS["negative"]
+                                                        for v in data["MACD_Hist"].fillna(0)]))
+                fig_macd.update_layout(title="MACD", height=350)
+                st.plotly_chart(fig_macd, use_container_width=True)
+
+        # ── Download ──
+        st.download_button("⬇️ Export Stock Data CSV", _df_to_csv(data), f"{symbol}_data.csv", "text/csv")
+
+    with tab_global:
+        c1, c2, c3 = st.columns([2, 1, 1])
+        sym  = c1.text_input("Stock symbol", value="AAPL", help="AAPL, MSFT, GOOGL …")
+        q    = c1.text_input("Search", placeholder="company name …")
+        if q:
+            hits = collector.search_stocks(q)
+            if hits:
+                sel = c1.selectbox("Results", hits, format_func=lambda x: f"{x['name']} ({x['symbol']})")
+                sym = sel["symbol"]
+        per = c2.selectbox("Period", ["1mo","3mo","6mo","1y","2y","5y"], index=3)
+        if st.button("🔍 Analyse", type="primary", key="global_analyse"):
+            _render_stock_analysis(sym, per)
+
+    with tab_india:
+        from config import INDIAN_STOCKS
+        c1, c2 = st.columns([2, 1])
+        nse_sym = c1.selectbox("NSE Stock", list(INDIAN_STOCKS.keys()), index=0)
+        ind_per = c2.selectbox("Period", ["1mo","3mo","6mo","1y","2y"], index=3, key="ind_period")
+        if st.button("🔍 Analyse NSE Stock", type="primary", key="india_analyse"):
+            _render_stock_analysis(nse_sym, ind_per)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PAGE 4 – Customer Segmentation
+# ═══════════════════════════════════════════════════════════════════════════════
+elif page == "👥 Customer Segmentation":
+    _section("👥 Customer Segmentation")
+
+    if st.session_state.data is None:
+        st.info("👆 Load a dataset on the Home page first.")
+        st.stop()
+
+    df = st.session_state.data
+    c1, c2 = st.columns(2)
+    n_clusters = c1.slider("Number of clusters", 2, 10, 5)
+    method     = c2.selectbox("Method", ["RFM Analysis", "Behavioural Clustering"])
+
+    if st.button("🚀 Run Segmentation", type="primary"):
+        with st.spinner("Clustering …"):
+            try:
+                if method == "RFM Analysis":
+                    result = segmenter.rfm_analysis(df, n_clusters=n_clusters)
+                else:
+                    num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+                    cols     = st.multiselect("Features", num_cols, default=num_cols[:3]) if len(num_cols) > 3 else num_cols
+                    result   = segmenter.behavioral_clustering(df[cols] if cols else df, n_clusters=n_clusters)
+            except Exception as exc:
+                st.error(f"Segmentation error: {exc}")
+                st.stop()
+
+        seg_data = result.get("data", df)
+        metrics  = result.get("metrics", {})
+
+        # ── Metrics ──
+        m1, m2, m3 = st.columns(3)
+        _metric_card("Silhouette Score",  f"{metrics.get('silhouette', 0):.3f}", col=m1)
+        _metric_card("Calinski-Harabasz", f"{metrics.get('calinski_harabasz', 0):.1f}", col=m2)
+        _metric_card("Davies-Bouldin",    f"{metrics.get('davies_bouldin', 0):.3f}", col=m3)
+
+        # ── Cluster viz ──
+        if "labels" in result:
+            fig_cls = create_cluster_visualization(
+                seg_data.select_dtypes(include=[np.number]),
+                result["labels"],
             )
-            st.plotly_chart(fig_pie, use_container_width=True)
-        
-        with col_seg_dash2:
-            # Cluster size metrics
-            st.markdown("**Segment Sizes:**")
-            for cluster_id, count in cluster_counts.items():
-                percentage = (count / len(segmentation_data['labels'])) * 100
-                st.metric(f"Segment {cluster_id}", f"{count} ({percentage:.1f}%)")
-    
-    # Actionable insights section
-    st.subheader("💡 Actionable Business Insights")
-    
-    insights_tabs = st.tabs(["🎯 Strategic", "📊 Operational", "💰 Financial"])
-    
-    with insights_tabs[0]:
-        st.markdown("""
-        ### Strategic Insights:
-        """)
-        
-        if 'forecast_result' in st.session_state:
-            forecast_trend = "growth" if st.session_state.forecast_result['forecast'].iloc[-1] > st.session_state.forecast_result['forecast'].iloc[0] else "decline"
-            st.info(f"📈 Market forecast shows {forecast_trend} trend - consider adjusting long-term strategy accordingly")
-        
-        if 'segmentation_result' in st.session_state:
-            n_segments = len(st.session_state.segmentation_result['labels'].unique())
-            st.info(f"👥 {n_segments} distinct customer segments identified - opportunities for targeted marketing strategies")
-        
-        st.info("🎯 AI-driven insights enable data-driven decision making and competitive advantage")
-    
-    with insights_tabs[1]:
-        st.markdown("""
-        ### Operational Recommendations:
-        """)
-        
-        st.success("📦 Optimize inventory levels based on demand forecasting")
-        st.success("🎯 Implement segment-specific marketing campaigns")
-        st.success("📊 Monitor sentiment trends for proactive issue management")
-        st.success("⚡ Automate routine analysis tasks for efficiency")
-    
-    with insights_tabs[2]:
-        st.markdown("""
-        ### Financial Impact:
-        """)
-        
-        st.info("💰 Demand forecasting can reduce inventory costs by 10-30%")
-        st.info("🎯 Customer segmentation can improve marketing ROI by 15-25%")
-        st.info("📈 Sentiment analysis can prevent revenue loss from negative trends")
-        st.info("🔍 Overall AI implementation can increase profitability by 5-15%")
-    
-    # Export comprehensive report
-    st.subheader("📋 Export Analysis Report")
-    
-    if st.button("📥 Generate Complete Report", type="primary"):
-        try:
-            # Compile all results into comprehensive report
-            report_data = {
-                'timestamp': datetime.now().isoformat(),
-                'data_status': st.session_state.data_loaded,
-                'forecast_available': 'forecast_result' in st.session_state,
-                'segmentation_available': 'segmentation_result' in st.session_state
-            }
-            
-            # Add forecast data if available
-            if 'forecast_result' in st.session_state:
-                report_data['forecast_metrics'] = st.session_state.forecast_result['metrics']
-            
-            # Add segmentation data if available
-            if 'segmentation_result' in st.session_state:
-                report_data['segmentation_summary'] = {
-                    'n_clusters': len(st.session_state.segmentation_result['labels'].unique()),
-                    'cluster_distribution': st.session_state.segmentation_result['labels'].value_counts().to_dict()
-                }
-            
-            report_json = pd.Series(report_data).to_json()
-            
-            st.download_button(
-                label="📄 Download JSON Report",
-                data=report_json,
-                file_name=f"market_analysis_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
-                mime="application/json"
+            st.plotly_chart(fig_cls, use_container_width=True)
+
+        # ── Cluster distribution ──
+        if "Cluster" in seg_data.columns:
+            dist = seg_data["Cluster"].value_counts().reset_index()
+            dist.columns = ["Cluster", "Count"]
+            fig_d = px.pie(dist, names="Cluster", values="Count", title="Cluster Distribution",
+                           color_discrete_sequence=px.colors.qualitative.Bold)
+            st.plotly_chart(fig_d, use_container_width=True)
+
+        # ── Segment descriptions ──
+        if "segment_descriptions" in result:
+            _section("📋 Segment Profiles")
+            for seg, desc in result["segment_descriptions"].items():
+                with st.expander(f"Cluster {seg}"):
+                    st.write(desc)
+
+        # ── Download ──
+        st.download_button("⬇️ Export Segmented Data", _df_to_csv(seg_data), "segments.csv", "text/csv")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PAGE 5 – Sentiment Analysis
+# ═══════════════════════════════════════════════════════════════════════════════
+elif page == "💭 Sentiment Analysis":
+    _section("💭 Sentiment Analysis")
+
+    tab_single, tab_bulk = st.tabs(["Single Text", "Bulk Texts"])
+
+    with tab_single:
+        user_text = st.text_area(
+            "Enter text to analyse",
+            height=120,
+            placeholder="e.g. 'Reliance Industries Q4 results beat estimates by a wide margin …'",
+        )
+        context   = st.selectbox("Market context", ["stock", "retail", "crypto", "forex", "general"])
+
+        if st.button("🔍 Analyse Sentiment", type="primary") and user_text.strip():
+            with st.spinner("Running NLP model …"):
+                result = sentiment_model.analyze_text(user_text)
+
+            # ── Results ──
+            sent = result["sentiment"]
+            conf = result["confidence"]
+            kind = "green" if sent == "POSITIVE" else "red" if sent == "NEGATIVE" else "yellow"
+
+            r1, r2, r3 = st.columns(3)
+            r1.markdown(f"**Sentiment**  \n{_badge(sent, kind)}", unsafe_allow_html=True)
+            r2.metric("Confidence", f"{conf:.1%}")
+            r3.metric("Processing", f"{result['processing_time']:.3f}s")
+
+            st.progress(conf, text=f"{conf:.1%} confidence")
+
+            if "scores" in result and isinstance(result["scores"], dict):
+                scores_df = pd.DataFrame(result["scores"].items(), columns=["Label", "Score"])
+                fig = px.bar(scores_df, x="Label", y="Score", color="Label",
+                             color_discrete_map={
+                                 "POSITIVE": COLORS["positive"],
+                                 "NEGATIVE": COLORS["negative"],
+                                 "NEUTRAL":  COLORS["neutral"],
+                             }, title="Score Distribution")
+                st.plotly_chart(fig, use_container_width=True)
+
+            with st.expander("🔎 Explanation"):
+                st.markdown(sentiment_model.explain_sentiment(user_text, result))
+
+            st.caption(f"Model: `{result['model_used']}`")
+
+    with tab_bulk:
+        bulk_input = st.text_area(
+            "One text per line",
+            height=200,
+            placeholder="Apple earnings beat expectations\nFed raises rates by 50 bps\nGDP growth falls below forecast …",
+        )
+        if st.button("🚀 Analyse All", type="primary") and bulk_input.strip():
+            texts = [t.strip() for t in bulk_input.strip().splitlines() if t.strip()]
+            with st.spinner(f"Analysing {len(texts)} texts …"):
+                agg = sentiment_model.analyze_market_sentiment(texts)
+
+            dist = agg["sentiment_distribution"]
+            b1, b2, b3, b4 = st.columns(4)
+            _metric_card("Overall",  agg["overall_sentiment"],              col=b1)
+            _metric_card("Positive", f"{dist['positive']:.1%}",             col=b2)
+            _metric_card("Negative", f"{dist['negative']:.1%}",             col=b3)
+            _metric_card("Avg Conf", f"{agg['average_confidence']:.1%}",    col=b4)
+
+            fig_dist = px.pie(
+                names=["Positive","Negative","Neutral"],
+                values=[dist["positive"], dist["negative"], dist["neutral"]],
+                color_discrete_map={
+                    "Positive": COLORS["positive"],
+                    "Negative": COLORS["negative"],
+                    "Neutral":  COLORS["neutral"],
+                },
+                title="Bulk Sentiment Distribution",
             )
-            
-            st.success("✅ Report generated successfully!")
-            
-        except Exception as e:
-            st.error(f"Error generating report: {str(e)}")
+            st.plotly_chart(fig_dist, use_container_width=True)
 
-# Footer
-st.markdown("---")
-st.markdown("""
-### 🎓 AI Market Trend Analysis System
+            _section("💡 Market Insights")
+            for ins in agg.get("insights", []):
+                st.markdown(f"- {ins}")
 
-**🔬 Built with:** Python, Streamlit, Prophet, Scikit-learn, HuggingFace Transformers  
-**📊 Features:** Time series forecasting, customer segmentation, sentiment analysis  
-**🎯 Purpose:** Academic research and business intelligence  
-**📅 Created:** August 2025
+            # ── Detail table ──
+            if agg.get("individual_results"):
+                rows = [
+                    {"Text": r["text"][:80], "Sentiment": r["sentiment"], "Confidence": f"{r['confidence']:.2%}"}
+                    for r in agg["individual_results"]
+                ]
+                st.dataframe(pd.DataFrame(rows), use_container_width=True)
 
-*This system demonstrates advanced AI techniques for market analysis and business intelligence.*
-""")
 
-# Sidebar info
-st.sidebar.markdown("---")
-st.sidebar.markdown("""
-### 📊 System Status
+# ═══════════════════════════════════════════════════════════════════════════════
+# PAGE 6 – News Pulse
+# ═══════════════════════════════════════════════════════════════════════════════
+elif page == "📰 News Pulse":
+    _section("📰 News Pulse")
 
-**🔧 Components:**
-- ✅ Data Collection
-- ✅ Forecasting Engine
-- ✅ Clustering Analysis
-- ✅ Sentiment Analysis
-- ✅ Visualization Engine
+    c1, c2 = st.columns([3, 1])
+    query   = c1.text_input("Search topic / company", value="Nifty 50")
+    limit   = c2.slider("Headlines", 5, 20, 10)
 
-**📈 Capabilities:**
-- Prophet & ARIMA forecasting
-- K-Means clustering
-- Transformer sentiment analysis
-- Interactive dashboards
-- Explainable AI with SHAP
+    if st.button("📡 Fetch & Analyse", type="primary"):
+        with st.spinner("Fetching news …"):
+            articles = collector.get_news_headlines(query, limit=limit)
 
-**🎯 Academic Focus:**
-- Market trend prediction
-- Customer behavior analysis
-- Business intelligence
-- AI model evaluation
-""")
+        if not articles:
+            st.warning("No news found.")
+            st.stop()
+
+        texts = [f"{a['title']}. {a.get('description','')}" for a in articles]
+
+        with st.spinner("Running NLP on headlines …"):
+            agg = sentiment_model.analyze_market_sentiment(texts, market_context="stock")
+
+        dist = agg["sentiment_distribution"]
+        n1, n2, n3, n4 = st.columns(4)
+        _metric_card("Market Mood", agg["overall_sentiment"],       col=n1)
+        _metric_card("Positive",    f"{dist['positive']:.1%}",       col=n2)
+        _metric_card("Negative",    f"{dist['negative']:.1%}",       col=n3)
+        _metric_card("Neutral",     f"{dist['neutral']:.1%}",        col=n4)
+
+        fig_bar = px.bar(
+            x=["Positive","Negative","Neutral"],
+            y=[dist["positive"], dist["negative"], dist["neutral"]],
+            color=["Positive","Negative","Neutral"],
+            color_discrete_map={
+                "Positive": COLORS["positive"],
+                "Negative": COLORS["negative"],
+                "Neutral":  COLORS["neutral"],
+            },
+            title=f"Sentiment Distribution – '{query}' news",
+            labels={"x": "Sentiment", "y": "Ratio"},
+        )
+        st.plotly_chart(fig_bar, use_container_width=True)
+
+        _section("📋 Headlines")
+        for art, res in zip(articles, agg["individual_results"]):
+            sent = res["sentiment"]
+            icon = "🟢" if sent == "POSITIVE" else "🔴" if sent == "NEGATIVE" else "🟡"
+            conf = res["confidence"]
+            with st.container():
+                st.markdown(
+                    f"{icon} **{art['title']}**  "
+                    f"{_badge(sent, 'green' if sent=='POSITIVE' else 'red' if sent=='NEGATIVE' else 'yellow')} "
+                    f"{_badge(f'{conf:.0%}', 'blue')}",
+                    unsafe_allow_html=True,
+                )
+                if art.get("description"):
+                    st.caption(art["description"][:150])
+                if art.get("url") and art["url"] != "#":
+                    st.markdown(f"[Read more →]({art['url']})")
+                st.divider()
+
+        _section("💡 Insights")
+        for ins in agg.get("insights", []):
+            st.markdown(f"- {ins}")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PAGE 7 – Economy Dashboard
+# ═══════════════════════════════════════════════════════════════════════════════
+elif page == "🌐 Economy Dashboard":
+    _section("🌐 Macro-Economic Dashboard")
+
+    c1, c2 = st.columns(2)
+    country = c1.selectbox("Country", ["India","US","UK","Germany","Japan"])
+    chart_t = c2.selectbox("Chart type", ["Line","Area","Bar"])
+
+    eco = collector.get_economic_indicators(country)
+
+    if eco.empty:
+        st.error("Could not load economic data.")
+        st.stop()
+
+    # ── Sparklines ──
+    cols = st.columns(len(eco.columns))
+    for col, indicator in zip(cols, eco.columns):
+        latest = eco[indicator].iloc[-1]
+        prior  = eco[indicator].iloc[-2]
+        delta  = latest - prior
+        col.metric(indicator.replace("_", " "), f"{latest:.2f}", f"{delta:+.2f}")
+
+    # ── Main chart ──
+    fig = go.Figure()
+    for indicator in eco.columns:
+        if chart_t == "Area":
+            fig.add_trace(go.Scatter(x=eco.index, y=eco[indicator], fill="tonexty", name=indicator))
+        elif chart_t == "Bar":
+            fig.add_trace(go.Bar(x=eco.index, y=eco[indicator], name=indicator))
+        else:
+            fig.add_trace(go.Scatter(x=eco.index, y=eco[indicator], mode="lines", name=indicator))
+
+    fig.update_layout(title=f"{country} Economic Indicators (5-year)", height=450, hovermode="x unified")
+    st.plotly_chart(fig, use_container_width=True)
+
+    # ── Correlation heatmap ──
+    with st.expander("🔗 Correlation Heatmap"):
+        corr = eco.corr()
+        fig_h = px.imshow(corr, text_auto=".2f", color_continuous_scale="RdBu_r",
+                          title="Indicator Correlation Matrix", aspect="auto")
+        st.plotly_chart(fig_h, use_container_width=True)
+
+    st.download_button("⬇️ Export Indicators CSV", _df_to_csv(eco.reset_index()), f"{country}_economy.csv", "text/csv")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# PAGE 8 – Settings & Export
+# ═══════════════════════════════════════════════════════════════════════════════
+elif page == "⚙️  Settings & Export":
+    _section("⚙️ Settings & Export")
+
+    st.markdown("### 🤖 Model Configuration")
+    c1, c2 = st.columns(2)
+    with c1:
+        st.number_input("Default Forecast Periods (days)", 7, 365, 30, key="forecast_periods")
+        st.slider("Default Clusters", 2, 10, 5, key="n_clusters")
+    with c2:
+        st.selectbox("Default Forecast Model", ["Prophet","ARIMA","Random Forest","XGBoost","Linear"], key="selected_model")
+        st.text_input("Default Stock Symbol", value="AAPL", key="stock_symbol")
+
+    st.markdown("---")
+    st.markdown("### 📥 Data Export")
+
+    if st.session_state.data is not None:
+        st.download_button(
+            "⬇️ Export Loaded Dataset (CSV)",
+            _df_to_csv(st.session_state.data),
+            "loaded_data.csv", "text/csv",
+        )
+    if st.session_state.stock_data is not None:
+        st.download_button(
+            "⬇️ Export Stock Data (CSV)",
+            _df_to_csv(st.session_state.stock_data),
+            "stock_data.csv", "text/csv",
+        )
+
+    st.markdown("---")
+    st.markdown("### ℹ️ System Information")
+    info = {
+        "App Version":  APP_VERSION,
+        "Sentiment Model": sentiment_model.model_name,
+        "Python": __import__("sys").version.split()[0],
+        "Pandas": pd.__version__,
+        "NumPy":  np.__version__,
+    }
+    for k, v in info.items():
+        st.code(f"{k}: {v}")
+
+    if st.button("🗑️ Clear All Session Data", type="secondary"):
+        for key in ["data", "stock_data", "analysis_done"]:
+            st.session_state[key] = None if key != "analysis_done" else False
+        st.success("Session cleared.")
+        st.rerun()

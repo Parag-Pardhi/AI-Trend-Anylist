@@ -1,18 +1,13 @@
 name: CI
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
+on: [push, pull_request]
 jobs:
-  smoke-test:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - run: pip install -r requirements.txt
-      - run: python -m py_compile app.py data_collector.py forecasting_models.py clustering_analysis.py sentiment_analyzer.py
+          python-version: "3.11"
+      - run: pip install pandas numpy scikit-learn statsmodels pytest
+      - run: python scripts/make_sample_data.py
+      - run: pytest -q

@@ -1,481 +1,411 @@
-import pandas as pd
+"""
+forecasting_models.py – Multi-algorithm time-series forecasting.
+
+Supported models
+────────────────
+  • Prophet  – handles seasonality, holidays, confidence intervals
+  • ARIMA    – auto-order selection via AIC grid search
+  • Random Forest – lagged-feature, iterative multi-step forecast
+  • XGBoost  – gradient-boosted lagged-feature forecast
+  • Linear   – lightweight baseline / fallback
+"""
+
+from __future__ import annotations
+
+import warnings
+from typing import Dict, List, Optional, Tuple
+
 import numpy as np
-from prophet import Prophet
-from statsmodels.tsa.arima.model import ARIMA
-from statsmodels.tsa.seasonal import seasonal_decompose
+import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
+from sklearn.metrics import (
+    mean_absolute_error,
+    mean_absolute_percentage_error,
+    mean_squared_error,
+)
 from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import mean_absolute_error, mean_squared_error, mean_absolute_percentage_error
-import warnings
-warnings.filterwarnings('ignore')
+from statsmodels.tsa.arima.model import ARIMA
+from statsmodels.tsa.seasonal import seasonal_decompose
+
+warnings.filterwarnings("ignore")
+
+from config import DEFAULT_ARIMA_ORDER, DEFAULT_FORECAST_PERIODS, RANDOM_STATE
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+_MONTH_NAMES = {
+    1:"January", 2:"February", 3:"March", 4:"April", 5:"May", 6:"June",
+    7:"July", 8:"August", 9:"September", 10:"October", 11:"November", 12:"December",
+}
+
 
 class TimeSeriesForecaster:
     """
-    Time series forecasting module supporting multiple algorithms.
-    Includes Prophet, ARIMA, Linear Regression, and Random Forest models.
+    Unified forecasting interface.
+
+    All forecast methods return a standardised dict with at minimum:
+        forecast   – pd.Series (future dates → values)
+        metrics    – dict  (MAE, RMSE, MAPE, …)
+        model      – fitted model object (or string label for fallbacks)
     """
-    
+
     def __init__(self):
-        self.models = {}
-        self.scalers = {}
-        
-    def prophet_forecast(self, y, periods=30, include_seasonality=True):
-        """
-        Perform time series forecasting using Facebook Prophet.
-        
-        Args:
-            y (pd.Series): Time series data with datetime index
-            periods (int): Number of periods to forecast
-            include_seasonality (bool): Include seasonal components
-        
-        Returns:
-            dict: Forecast results with metrics
-        """
+        self.models:  Dict = {}
+        self.scalers: Dict = {}
+
+    # ── Prophet ─────────────────────────────────────────────────────────────
+
+    def prophet_forecast(
+        self,
+        y: pd.Series,
+        periods: int = DEFAULT_FORECAST_PERIODS,
+        include_seasonality: bool = True,
+    ) -> Dict:
         try:
-            # Prepare data for Prophet
-            df_prophet = pd.DataFrame({
-                'ds': y.index,
-                'y': y.values
-            })
-            
-            # Initialize Prophet model
-            prophet_params = {
-                'yearly_seasonality': include_seasonality,
-                'weekly_seasonality': include_seasonality,
-                'daily_seasonality': False,
-                'seasonality_mode': 'multiplicative' if include_seasonality else 'additive'
-            }
-            
-            model = Prophet(**prophet_params)
-            
-            # Add custom seasonalities if requested
-            if include_seasonality:
-                model.add_seasonality(name='monthly', period=30.5, fourier_order=5)
-                model.add_seasonality(name='quarterly', period=91.25, fourier_order=8)
-            
-            # Fit the model
-            model.fit(df_prophet)
-            
-            # Create future dates
-            future = model.make_future_dataframe(periods=periods)
-            
-            # Generate forecast
-            forecast = model.predict(future)
-            
-            # Extract forecast values
-            forecast_series = pd.Series(
-                forecast['yhat'].iloc[-periods:].values,
-                index=pd.date_range(start=y.index[-1] + pd.Timedelta(days=1), 
-                                  periods=periods, freq='D')
+            from prophet import Prophet  # lazy import – large dependency
+
+            df_p = pd.DataFrame({"ds": y.index, "y": y.values})
+            model = Prophet(
+                yearly_seasonality  = include_seasonality,
+                weekly_seasonality  = include_seasonality,
+                daily_seasonality   = False,
+                seasonality_mode    = "multiplicative" if include_seasonality else "additive",
             )
-            
-            # Calculate metrics on historical data
-            historical_forecast = forecast['yhat'].iloc[:-periods]
-            metrics = self._calculate_metrics(y.values, historical_forecast.values)
-            
-            # Store model
-            self.models['prophet'] = model
-            
-            return {
-                'forecast': forecast_series,
-                'model': model,
-                'metrics': metrics,
-                'confidence_intervals': {
-                    'lower': pd.Series(forecast['yhat_lower'].iloc[-periods:].values, 
-                                     index=forecast_series.index),
-                    'upper': pd.Series(forecast['yhat_upper'].iloc[-periods:].values, 
-                                     index=forecast_series.index)
+            if include_seasonality:
+                model.add_seasonality("monthly",   period=30.5,  fourier_order=5)
+                model.add_seasonality("quarterly", period=91.25, fourier_order=8)
+
+            model.fit(df_p)
+            future   = model.make_future_dataframe(periods=periods)
+            forecast = model.predict(future)
+
+            future_idx   = pd.date_range(y.index[-1] + pd.Timedelta(days=1), periods=periods, freq="D")
+            fcst_vals    = forecast["yhat"].iloc[-periods:].values
+            hist_fcst    = forecast["yhat"].iloc[:-periods].values
+
+            result = {
+                "forecast": pd.Series(fcst_vals, index=future_idx),
+                "model":    model,
+                "metrics":  self._metrics(y.values, hist_fcst),
+                "confidence_intervals": {
+                    "lower": pd.Series(forecast["yhat_lower"].iloc[-periods:].values, index=future_idx),
+                    "upper": pd.Series(forecast["yhat_upper"].iloc[-periods:].values, index=future_idx),
                 },
-                'components': {
-                    'trend': pd.Series(forecast['trend'].iloc[-periods:].values, 
-                                     index=forecast_series.index),
-                    'seasonal': pd.Series(forecast['yearly'].iloc[-periods:].values, 
-                                        index=forecast_series.index) if include_seasonality else None
-                }
+                "components": {
+                    "trend": pd.Series(forecast["trend"].iloc[-periods:].values, index=future_idx),
+                },
             }
-            
-        except Exception as e:
-            print(f"Error in Prophet forecasting: {e}")
+            self.models["prophet"] = model
+            logger.info(f"Prophet: MAPE={result['metrics']['mape']:.2f}%")
+            return result
+
+        except Exception as exc:
+            logger.error(f"Prophet failed: {exc}. Using linear fallback.")
             return self._fallback_forecast(y, periods)
-    
-    def arima_forecast(self, y, periods=30, order=None):
-        """
-        Perform ARIMA forecasting.
-        
-        Args:
-            y (pd.Series): Time series data
-            periods (int): Number of periods to forecast
-            order (tuple): ARIMA order (p, d, q). If None, auto-determined
-        
-        Returns:
-            dict: Forecast results with metrics
-        """
+
+    # ── ARIMA ────────────────────────────────────────────────────────────────
+
+    def arima_forecast(
+        self,
+        y: pd.Series,
+        periods: int = DEFAULT_FORECAST_PERIODS,
+        order: Optional[Tuple] = None,
+    ) -> Dict:
         try:
-            # Auto-determine ARIMA order if not provided
             if order is None:
                 order = self._auto_arima_order(y)
-            
-            # Fit ARIMA model
-            model = ARIMA(y, order=order)
-            fitted_model = model.fit()
-            
-            # Generate forecast
-            forecast_result = fitted_model.forecast(steps=periods)
-            
-            # Create forecast series
-            forecast_series = pd.Series(
-                forecast_result,
-                index=pd.date_range(start=y.index[-1] + pd.Timedelta(days=1), 
-                                  periods=periods, freq='D')
-            )
-            
-            # Calculate metrics
-            fitted_values = fitted_model.fittedvalues
-            metrics = self._calculate_metrics(y.values[1:], fitted_values.values)  # Skip first value due to differencing
-            
-            # Store model
-            self.models['arima'] = fitted_model
-            
-            return {
-                'forecast': forecast_series,
-                'model': fitted_model,
-                'metrics': metrics,
-                'order': order,
-                'aic': fitted_model.aic,
-                'bic': fitted_model.bic
+                logger.info(f"Auto-selected ARIMA order: {order}")
+
+            fitted = ARIMA(y, order=order).fit()
+            fcst   = fitted.forecast(steps=periods)
+            idx    = pd.date_range(y.index[-1] + pd.Timedelta(days=1), periods=periods, freq="D")
+
+            # Confidence interval (if available)
+            try:
+                summary_frame = fitted.get_forecast(steps=periods).summary_frame(alpha=0.05)
+                ci_lower = pd.Series(summary_frame["mean_ci_lower"].values, index=idx)
+                ci_upper = pd.Series(summary_frame["mean_ci_upper"].values, index=idx)
+            except Exception:
+                ci_lower = ci_upper = None
+
+            result = {
+                "forecast": pd.Series(fcst.values, index=idx),
+                "model":    fitted,
+                "metrics":  self._metrics(y.values[1:], fitted.fittedvalues.values),
+                "order":    order,
+                "aic":      fitted.aic,
+                "bic":      fitted.bic,
             }
-            
-        except Exception as e:
-            print(f"Error in ARIMA forecasting: {e}")
+            if ci_lower is not None:
+                result["confidence_intervals"] = {"lower": ci_lower, "upper": ci_upper}
+
+            self.models["arima"] = fitted
+            logger.info(f"ARIMA{order}: AIC={fitted.aic:.1f}  MAPE={result['metrics']['mape']:.2f}%")
+            return result
+
+        except Exception as exc:
+            logger.error(f"ARIMA failed: {exc}. Using linear fallback.")
             return self._fallback_forecast(y, periods)
-    
-    def linear_forecast(self, y, periods=30):
-        """
-        Simple linear regression forecast.
-        
-        Args:
-            y (pd.Series): Time series data
-            periods (int): Number of periods to forecast
-        
-        Returns:
-            dict: Forecast results with metrics
-        """
+
+    # ── Random Forest ────────────────────────────────────────────────────────
+
+    def random_forest_forecast(
+        self,
+        y: pd.Series,
+        periods: int = DEFAULT_FORECAST_PERIODS,
+        n_estimators: int = 200,
+        lookback: int = 14,
+    ) -> Dict:
         try:
-            # Prepare features (time index as numeric)
-            X = np.arange(len(y)).reshape(-1, 1)
-            
-            # Fit linear regression
-            model = LinearRegression()
-            model.fit(X, y.values)
-            
-            # Generate forecast
-            future_X = np.arange(len(y), len(y) + periods).reshape(-1, 1)
-            forecast_values = model.predict(future_X)
-            
-            # Create forecast series
-            forecast_series = pd.Series(
-                forecast_values,
-                index=pd.date_range(start=y.index[-1] + pd.Timedelta(days=1), 
-                                  periods=periods, freq='D')
+            X, y_tr = self._lagged_features(y, lookback)
+            scaler  = StandardScaler()
+            Xs      = scaler.fit_transform(X)
+
+            model   = RandomForestRegressor(
+                n_estimators=n_estimators, random_state=RANDOM_STATE, n_jobs=-1
             )
-            
-            # Calculate metrics
-            fitted_values = model.predict(X)
-            metrics = self._calculate_metrics(y.values, fitted_values)
-            
-            # Store model
-            self.models['linear'] = model
-            
-            return {
-                'forecast': forecast_series,
-                'model': model,
-                'metrics': metrics,
-                'slope': model.coef_[0],
-                'intercept': model.intercept_,
-                'r_squared': model.score(X, y.values)
-            }
-            
-        except Exception as e:
-            print(f"Error in linear forecasting: {e}")
-            return self._fallback_forecast(y, periods)
-    
-    def random_forest_forecast(self, y, periods=30, n_estimators=100, lookback=7):
-        """
-        Random Forest regression forecast using lagged features.
-        
-        Args:
-            y (pd.Series): Time series data
-            periods (int): Number of periods to forecast
-            n_estimators (int): Number of trees in forest
-            lookback (int): Number of lagged values to use as features
-        
-        Returns:
-            dict: Forecast results with metrics
-        """
-        try:
-            # Create lagged features
-            X, y_train = self._create_lagged_features(y, lookback)
-            
-            # Scale features
-            scaler = StandardScaler()
-            X_scaled = scaler.fit_transform(X)
-            
-            # Fit Random Forest
-            model = RandomForestRegressor(n_estimators=n_estimators, random_state=42)
-            model.fit(X_scaled, y_train)
-            
-            # Generate forecast iteratively
-            forecast_values = []
-            last_values = y.values[-lookback:].tolist()
-            
+            model.fit(Xs, y_tr)
+
+            preds, last = [], y.values[-lookback:].tolist()
             for _ in range(periods):
-                # Prepare features for next prediction
-                features = np.array(last_values[-lookback:]).reshape(1, -1)
-                features_scaled = scaler.transform(features)
-                
-                # Predict next value
-                next_value = model.predict(features_scaled)[0]
-                forecast_values.append(next_value)
-                
-                # Update last_values for next iteration
-                last_values.append(next_value)
-            
-            # Create forecast series
-            forecast_series = pd.Series(
-                forecast_values,
-                index=pd.date_range(start=y.index[-1] + pd.Timedelta(days=1), 
-                                  periods=periods, freq='D')
-            )
-            
-            # Calculate metrics on training data
-            fitted_values = model.predict(X_scaled)
-            metrics = self._calculate_metrics(y_train, fitted_values)
-            
-            # Store model and scaler
-            self.models['random_forest'] = model
-            self.scalers['random_forest'] = scaler
-            
-            return {
-                'forecast': forecast_series,
-                'model': model,
-                'scaler': scaler,
-                'metrics': metrics,
-                'feature_importance': dict(zip([f'lag_{i+1}' for i in range(lookback)], 
-                                             model.feature_importances_)),
-                'lookback_period': lookback
+                feat = scaler.transform(np.array(last[-lookback:]).reshape(1, -1))
+                val  = float(model.predict(feat)[0])
+                preds.append(val)
+                last.append(val)
+
+            idx = pd.date_range(y.index[-1] + pd.Timedelta(days=1), periods=periods, freq="D")
+            result = {
+                "forecast":           pd.Series(preds, index=idx),
+                "model":              model,
+                "scaler":             scaler,
+                "metrics":            self._metrics(y_tr, model.predict(Xs)),
+                "feature_importance": dict(zip([f"lag_{i+1}" for i in range(lookback)], model.feature_importances_)),
+                "lookback_period":    lookback,
             }
-            
-        except Exception as e:
-            print(f"Error in Random Forest forecasting: {e}")
+            self.models["random_forest"]  = model
+            self.scalers["random_forest"] = scaler
+            logger.info(f"RandomForest: MAPE={result['metrics']['mape']:.2f}%")
+            return result
+
+        except Exception as exc:
+            logger.error(f"RandomForest failed: {exc}. Using linear fallback.")
             return self._fallback_forecast(y, periods)
-    
-    def _create_lagged_features(self, y, lookback):
-        """Create lagged features for machine learning models"""
-        X = []
-        y_train = []
-        
-        for i in range(lookback, len(y)):
-            X.append(y.values[i-lookback:i])
-            y_train.append(y.values[i])
-        
-        return np.array(X), np.array(y_train)
-    
-    def _auto_arima_order(self, y, max_p=3, max_d=2, max_q=3):
-        """Automatically determine ARIMA order using AIC"""
-        best_aic = np.inf
-        best_order = (0, 1, 0)
-        
+
+    # ── XGBoost ──────────────────────────────────────────────────────────────
+
+    def xgboost_forecast(
+        self,
+        y: pd.Series,
+        periods: int = DEFAULT_FORECAST_PERIODS,
+        lookback: int = 14,
+        n_estimators: int = 300,
+        learning_rate: float = 0.05,
+    ) -> Dict:
+        try:
+            import xgboost as xgb  # lazy import
+
+            X, y_tr = self._lagged_features(y, lookback)
+            scaler  = StandardScaler()
+            Xs      = scaler.fit_transform(X)
+
+            model = xgb.XGBRegressor(
+                n_estimators  = n_estimators,
+                learning_rate = learning_rate,
+                max_depth     = 5,
+                random_state  = RANDOM_STATE,
+                verbosity     = 0,
+            )
+            model.fit(Xs, y_tr)
+
+            preds, last = [], y.values[-lookback:].tolist()
+            for _ in range(periods):
+                feat = scaler.transform(np.array(last[-lookback:]).reshape(1, -1))
+                val  = float(model.predict(feat)[0])
+                preds.append(val)
+                last.append(val)
+
+            idx = pd.date_range(y.index[-1] + pd.Timedelta(days=1), periods=periods, freq="D")
+            result = {
+                "forecast": pd.Series(preds, index=idx),
+                "model":    model,
+                "scaler":   scaler,
+                "metrics":  self._metrics(y_tr, model.predict(Xs)),
+            }
+            self.models["xgboost"]  = model
+            self.scalers["xgboost"] = scaler
+            logger.info(f"XGBoost: MAPE={result['metrics']['mape']:.2f}%")
+            return result
+
+        except Exception as exc:
+            logger.error(f"XGBoost failed: {exc}. Using linear fallback.")
+            return self._fallback_forecast(y, periods)
+
+    # ── Linear (Baseline) ────────────────────────────────────────────────────
+
+    def linear_forecast(
+        self,
+        y: pd.Series,
+        periods: int = DEFAULT_FORECAST_PERIODS,
+    ) -> Dict:
+        try:
+            X  = np.arange(len(y)).reshape(-1, 1)
+            Xf = np.arange(len(y), len(y) + periods).reshape(-1, 1)
+            model = LinearRegression().fit(X, y.values)
+            idx   = pd.date_range(y.index[-1] + pd.Timedelta(days=1), periods=periods, freq="D")
+
+            result = {
+                "forecast":   pd.Series(model.predict(Xf), index=idx),
+                "model":      model,
+                "metrics":    self._metrics(y.values, model.predict(X)),
+                "slope":      float(model.coef_[0]),
+                "intercept":  float(model.intercept_),
+                "r_squared":  model.score(X, y.values),
+            }
+            self.models["linear"] = model
+            logger.info(f"Linear: R²={result['r_squared']:.3f}  MAPE={result['metrics']['mape']:.2f}%")
+            return result
+
+        except Exception as exc:
+            logger.error(f"Linear regression failed: {exc}.")
+            return self._fallback_forecast(y, periods)
+
+    # ── Decomposition ────────────────────────────────────────────────────────
+
+    def decompose_time_series(
+        self,
+        y: pd.Series,
+        model: str = "additive",
+        period: Optional[int] = None,
+    ) -> Optional[Dict]:
+        try:
+            period = period or min(len(y) // 2, 365)
+            result = seasonal_decompose(y, model=model, period=period)
+            return {
+                "trend":    result.trend,
+                "seasonal": result.seasonal,
+                "residual": result.resid,
+                "observed": result.observed,
+            }
+        except Exception as exc:
+            logger.error(f"Decomposition failed: {exc}")
+            return None
+
+    # ── Insights ─────────────────────────────────────────────────────────────
+
+    def generate_insights(
+        self, historical: pd.Series, forecast: pd.Series
+    ) -> List[str]:
+        insights: List[str] = []
+        try:
+            h_mean = historical.mean()
+            f_mean = forecast.mean()
+            pct    = (f_mean / h_mean - 1) * 100 if h_mean else 0
+
+            if pct > 5:
+                insights.append(f"📈 Growth trend forecast: +{pct:.1f}% vs historical average.")
+            elif pct < -5:
+                insights.append(f"📉 Declining trend forecast: {pct:.1f}% vs historical average.")
+            else:
+                insights.append("📊 Stable outlook – minimal change expected.")
+
+            h_std, f_std = historical.std(), forecast.std()
+            if f_std > h_std * 1.2:
+                insights.append("⚠️ Forecast volatility is higher – consider risk buffers.")
+            elif f_std < h_std * 0.8:
+                insights.append("✅ Forecast is more stable than history.")
+
+            if forecast.max() > historical.max():
+                insights.append(
+                    f"🎯 New projected peak: {forecast.max():.2f} "
+                    f"(historical high: {historical.max():.2f})."
+                )
+
+            if len(forecast) >= 28:
+                best  = forecast.groupby(forecast.index.month).mean().idxmax()
+                worst = forecast.groupby(forecast.index.month).mean().idxmin()
+                insights.append(
+                    f"📅 Strongest month: {_MONTH_NAMES.get(best, best)} | "
+                    f"Weakest: {_MONTH_NAMES.get(worst, worst)}."
+                )
+
+            slope = (forecast.iloc[-1] - forecast.iloc[0]) / max(len(forecast), 1)
+            if slope > 0:
+                insights.append("💼 Recommendation: Expand capacity and marketing to capture growth.")
+            else:
+                insights.append("💼 Recommendation: Focus on retention and cost optimisation.")
+
+        except Exception as exc:
+            insights.append(f"⚠️ Could not generate full insights: {exc}")
+
+        return insights
+
+    # ── Internal Helpers ─────────────────────────────────────────────────────
+
+    def _lagged_features(
+        self, y: pd.Series, lookback: int
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        X, targets = [], []
+        vals = y.values
+        for i in range(lookback, len(vals)):
+            X.append(vals[i - lookback : i])
+            targets.append(vals[i])
+        return np.array(X), np.array(targets)
+
+    def _auto_arima_order(
+        self, y: pd.Series, max_p: int = 3, max_d: int = 2, max_q: int = 3
+    ) -> Tuple[int, int, int]:
+        best_aic, best_order = np.inf, DEFAULT_ARIMA_ORDER
         for p in range(max_p + 1):
             for d in range(max_d + 1):
                 for q in range(max_q + 1):
                     try:
-                        model = ARIMA(y, order=(p, d, q))
-                        fitted_model = model.fit()
-                        
-                        if fitted_model.aic < best_aic:
-                            best_aic = fitted_model.aic
-                            best_order = (p, d, q)
-                    except:
+                        aic = ARIMA(y, order=(p, d, q)).fit().aic
+                        if aic < best_aic:
+                            best_aic, best_order = aic, (p, d, q)
+                    except Exception:
                         continue
-        
         return best_order
-    
-    def _calculate_metrics(self, y_true, y_pred):
-        """Calculate forecast accuracy metrics"""
-        
-        # Handle cases where arrays might have different lengths
-        min_length = min(len(y_true), len(y_pred))
-        y_true = y_true[-min_length:]
-        y_pred = y_pred[-min_length:]
-        
+
+    def _metrics(self, y_true: np.ndarray, y_pred: np.ndarray) -> Dict:
+        n = min(len(y_true), len(y_pred))
+        yt, yp = y_true[-n:], y_pred[-n:]
         try:
-            mae = mean_absolute_error(y_true, y_pred)
-            mse = mean_squared_error(y_true, y_pred)
-            rmse = np.sqrt(mse)
-            mape = mean_absolute_percentage_error(y_true, y_pred)
-            
-            # Additional metrics
-            mean_actual = np.mean(y_true)
-            mean_forecast = np.mean(y_pred)
-            bias = mean_forecast - mean_actual
-            
+            mae  = mean_absolute_error(yt, yp)
+            rmse = np.sqrt(mean_squared_error(yt, yp))
+            mape = mean_absolute_percentage_error(yt, yp) * 100
+            bias = float(np.mean(yp) - np.mean(yt))
             return {
-                'mae': mae,
-                'mse': mse,
-                'rmse': rmse,
-                'mape': mape * 100,  # Convert to percentage
-                'bias': bias,
-                'mean_actual': mean_actual,
-                'mean_forecast': mean_forecast
+                "mae":           round(mae,  4),
+                "rmse":          round(rmse, 4),
+                "mape":          round(mape, 4),
+                "bias":          round(bias, 4),
+                "mean_actual":   round(float(np.mean(yt)), 4),
+                "mean_forecast": round(float(np.mean(yp)), 4),
             }
-        except:
-            # Return default metrics if calculation fails
-            return {
-                'mae': 0.0,
-                'mse': 0.0,
-                'rmse': 0.0,
-                'mape': 0.0,
-                'bias': 0.0,
-                'mean_actual': np.mean(y_true),
-                'mean_forecast': np.mean(y_pred)
-            }
-    
-    def _fallback_forecast(self, y, periods):
-        """Fallback forecast using simple trend extrapolation"""
+        except Exception:
+            return {"mae": 0, "rmse": 0, "mape": 0, "bias": 0,
+                    "mean_actual": 0, "mean_forecast": 0}
+
+    def _fallback_forecast(self, y: pd.Series, periods: int) -> Dict:
+        """Guaranteed fallback – polynomial trend extrapolation."""
         try:
-            # Calculate simple linear trend
-            x = np.arange(len(y))
-            trend = np.polyfit(x, y.values, 1)
-            
-            # Extrapolate trend
-            future_x = np.arange(len(y), len(y) + periods)
-            forecast_values = np.polyval(trend, future_x)
-            
-            # Create forecast series
-            forecast_series = pd.Series(
-                forecast_values,
-                index=pd.date_range(start=y.index[-1] + pd.Timedelta(days=1), 
-                                  periods=periods, freq='D')
-            )
-            
-            # Simple metrics
-            fitted_values = np.polyval(trend, x)
-            metrics = self._calculate_metrics(y.values, fitted_values)
-            
+            x     = np.arange(len(y))
+            poly  = np.polyfit(x, y.values, 1)
+            fvals = np.polyval(poly, np.arange(len(y), len(y) + periods))
+            idx   = pd.date_range(y.index[-1] + pd.Timedelta(days=1), periods=periods, freq="D")
             return {
-                'forecast': forecast_series,
-                'model': 'fallback_trend',
-                'metrics': metrics,
-                'trend_slope': trend[0],
-                'trend_intercept': trend[1]
+                "forecast": pd.Series(fvals, index=idx),
+                "model":    "fallback_trend",
+                "metrics":  self._metrics(y.values, np.polyval(poly, x)),
             }
-        except:
-            # Last resort: use mean value
-            mean_value = y.mean()
-            forecast_series = pd.Series(
-                [mean_value] * periods,
-                index=pd.date_range(start=y.index[-1] + pd.Timedelta(days=1), 
-                                  periods=periods, freq='D')
-            )
-            
+        except Exception:
+            mean_val = float(y.mean())
+            idx = pd.date_range(y.index[-1] + pd.Timedelta(days=1), periods=periods, freq="D")
             return {
-                'forecast': forecast_series,
-                'model': 'fallback_mean',
-                'metrics': {'mae': 0, 'mse': 0, 'rmse': 0, 'mape': 0, 'bias': 0,
-                           'mean_actual': mean_value, 'mean_forecast': mean_value}
+                "forecast": pd.Series([mean_val] * periods, index=idx),
+                "model":    "fallback_mean",
+                "metrics":  {"mae": 0, "rmse": 0, "mape": 0, "bias": 0,
+                             "mean_actual": mean_val, "mean_forecast": mean_val},
             }
-    
-    def decompose_time_series(self, y, model='additive', period=None):
-        """
-        Decompose time series into trend, seasonal, and residual components.
-        
-        Args:
-            y (pd.Series): Time series data
-            model (str): 'additive' or 'multiplicative'
-            period (int): Seasonal period
-        
-        Returns:
-            dict: Decomposition components
-        """
-        try:
-            if period is None:
-                period = min(len(y) // 2, 365)  # Default to yearly or half the data length
-            
-            decomposition = seasonal_decompose(y, model=model, period=period)
-            
-            return {
-                'trend': decomposition.trend,
-                'seasonal': decomposition.seasonal,
-                'residual': decomposition.resid,
-                'observed': decomposition.observed
-            }
-        except Exception as e:
-            print(f"Error in time series decomposition: {e}")
-            return None
-    
-    def generate_insights(self, historical_data, forecast_data):
-        """
-        Generate business insights from forecasting results.
-        
-        Args:
-            historical_data (pd.Series): Historical time series
-            forecast_data (pd.Series): Forecast time series
-        
-        Returns:
-            list: List of insight strings
-        """
-        insights = []
-        
-        try:
-            # Trend analysis
-            historical_mean = historical_data.mean()
-            forecast_mean = forecast_data.mean()
-            
-            if forecast_mean > historical_mean * 1.05:
-                insights.append(f"📈 Forecast shows positive growth trend: {((forecast_mean / historical_mean - 1) * 100):.1f}% increase expected")
-            elif forecast_mean < historical_mean * 0.95:
-                insights.append(f"📉 Forecast indicates declining trend: {((1 - forecast_mean / historical_mean) * 100):.1f}% decrease expected")
-            else:
-                insights.append("📊 Forecast suggests stable market conditions with minimal change")
-            
-            # Volatility analysis
-            historical_volatility = historical_data.std()
-            forecast_volatility = forecast_data.std()
-            
-            if forecast_volatility > historical_volatility * 1.2:
-                insights.append("⚠️ Higher volatility expected in forecast period - consider risk management strategies")
-            elif forecast_volatility < historical_volatility * 0.8:
-                insights.append("✅ Lower volatility expected - more predictable market conditions ahead")
-            
-            # Peak and trough analysis
-            forecast_max = forecast_data.max()
-            forecast_min = forecast_data.min()
-            historical_max = historical_data.max()
-            
-            if forecast_max > historical_max:
-                insights.append(f"🎯 New peak expected: forecast maximum ({forecast_max:.2f}) exceeds historical high ({historical_max:.2f})")
-            
-            # Seasonal patterns
-            if len(forecast_data) >= 30:
-                monthly_avg = forecast_data.groupby(forecast_data.index.month).mean()
-                best_month = monthly_avg.idxmax()
-                worst_month = monthly_avg.idxmin()
-                
-                month_names = {1: 'January', 2: 'February', 3: 'March', 4: 'April', 5: 'May', 6: 'June',
-                              7: 'July', 8: 'August', 9: 'September', 10: 'October', 11: 'November', 12: 'December'}
-                
-                insights.append(f"📅 Best forecasted month: {month_names.get(best_month, best_month)} | Worst: {month_names.get(worst_month, worst_month)}")
-            
-            # Business recommendations
-            trend_slope = (forecast_data.iloc[-1] - forecast_data.iloc[0]) / len(forecast_data)
-            
-            if trend_slope > 0:
-                insights.append("💼 Recommendation: Consider increasing inventory and marketing spend to capture growth opportunity")
-            else:
-                insights.append("💼 Recommendation: Focus on cost optimization and customer retention strategies")
-            
-        except Exception as e:
-            insights.append(f"⚠️ Error generating detailed insights: {str(e)}")
-        
-        return insights
