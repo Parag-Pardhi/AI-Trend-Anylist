@@ -8,6 +8,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install pandas numpy scikit-learn statsmodels pytest
+      - run: pip install pandas numpy scikit-learn statsmodels python-dotenv pytest
       - run: python scripts/make_sample_data.py
       - run: pytest -q
