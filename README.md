@@ -16,8 +16,8 @@ Built by **Parag Pardhi** | AI/ML Engineer
 | 📊 **Stock Analysis** | Candlestick, RSI, MACD, Bollinger Bands, VCP pattern, trend signals |
 | 👥 **Customer Segmentation** | RFM analysis, Behavioural K-Means, DBSCAN, Agglomerative |
 | 💭 **Sentiment Analysis** | Transformer NLP (3-class), TextBlob fallback, batch mode |
-| 📰 **News Pulse** | Live headlines (NewsAPI), bulk NLP sentiment scoring |
-| 🌐 **Economy Dashboard** | Multi-country macro indicators, correlation heatmaps |
+| 📰 **News Pulse** | Live headlines with a NewsAPI key (sample headlines without one), bulk NLP sentiment scoring |
+| 🌐 **Economy Dashboard** | Dashboard demo on **simulated** macro indicators, correlation heatmaps |
 
 ---
 
@@ -143,6 +143,10 @@ AI-Trend-Anylist/
 ---
 
 ## ⚠️ Scope
+
+- The Economy Dashboard uses randomly generated figures, not real statistics.
+- If Yahoo Finance is unreachable, stock pages show generated prices with a warning.
+- Forecast error metrics are measured on the training data, not on held-out data.
 
 An analytics and learning project, not financial advice or a trading system. Forecasts and sentiment signals are not guaranteed predictions.
 
