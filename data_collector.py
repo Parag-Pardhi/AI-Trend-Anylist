@@ -245,10 +245,12 @@ class DataCollector:
         open_  = np.roll(close, 1); open_[0] = close[0]
         volume = np.random.lognormal(15, 0.5, len(dates)).astype(int)
 
-        return pd.DataFrame(
+        df = pd.DataFrame(
             {"Open": open_, "High": high, "Low": low, "Close": close, "Volume": volume},
             index=dates,
         )
+        df.attrs["synthetic"] = True
+        return df
 
     # ── Sample / Retail Dataset ─────────────────────────────────────────────
 
@@ -256,7 +258,7 @@ class DataCollector:
         """Return sample retail dataset (file or generated)."""
         if os.path.exists(SAMPLE_DATA_PATH):
             try:
-                return pd.read_csv(SAMPLE_DATA_PATH, parse_dates=["Date"])
+                return pd.read_csv(SAMPLE_DATA_PATH, parse_dates=["date"])
             except Exception as exc:
                 logger.warning(f"Could not read {SAMPLE_DATA_PATH}: {exc}. Generating …")
         return self._generate_sample_data()

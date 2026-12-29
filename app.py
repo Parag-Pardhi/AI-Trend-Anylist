@@ -11,7 +11,7 @@ Pages
   👥 Segmentation      – RFM + behavioural K-Means clustering
   💭 Sentiment         – Transformer-based text / news sentiment
   📰 News Pulse        – Live news headlines + bulk sentiment scan
-  🌐 Economy           – Country macro-economic indicators
+  🌐 Economy           – Simulated macro-economic indicators (demo data)
   ⚙️  Settings          – Model parameters, export controls
 """
 
@@ -332,7 +332,7 @@ elif page == "📈 Market Forecast":
     # ── Date detection ──
     date_col = preprocessor._detect_date_column(df) if hasattr(preprocessor, "_detect_date_column") else None
     if date_col:
-        ts = df.set_index(date_col)[target_col].dropna()
+        ts = df.groupby(pd.to_datetime(df[date_col]).dt.normalize())[target_col].sum()
     elif isinstance(df.index, pd.DatetimeIndex):
         ts = df[target_col].dropna()
     else:
@@ -359,6 +359,9 @@ elif page == "📈 Market Forecast":
                 st.stop()
 
         # ── Metrics row ──
+        if str(result["model"]).startswith("fallback"):
+            st.warning(f"{model_name} could not run, so this is a simple trend-line forecast instead.")
+        st.caption("Errors are measured on the training data, so they understate real forecast error.")
         m = result["metrics"]
         mc1, mc2, mc3, mc4 = st.columns(4)
         _metric_card("MAE",  f"{m['mae']:.2f}",  col=mc1)
@@ -412,6 +415,9 @@ elif page == "📊 Stock Analysis":
             return
 
         st.session_state.stock_data = data
+        if data.attrs.get("synthetic"):
+            st.warning(f"⚠️ Live data for {symbol} is unavailable. These prices are randomly generated, not real.")
+        currency = "₹" if collector.resolve_symbol(symbol).endswith((".NS", ".BO")) else "$"
 
         # ── KPI row ──
         price      = data["Close"].iloc[-1]
@@ -422,7 +428,7 @@ elif page == "📊 Stock Analysis":
         vcp        = bool(data.get("VCP_Signal", pd.Series([False])).iloc[-1])
 
         k1, k2, k3, k4, k5 = st.columns(5)
-        _metric_card("Price",  f"${price:.2f}", f"{'▲' if chg>0 else '▼'} {chg_pct:.2f}%", k1)
+        _metric_card("Price",  f"{currency}{price:.2f}", f"{'▲' if chg>0 else '▼'} {chg_pct:.2f}%", k1)
         _metric_card("RSI",    f"{data['RSI'].iloc[-1]:.1f}" if "RSI" in data else "N/A",     col=k2)
         _metric_card("Trend",  trend,                                                          col=k3)
         _metric_card("VCP",    "🟢 Active" if vcp else "⚪ None",                              col=k4)
@@ -542,15 +548,18 @@ elif page == "👥 Customer Segmentation":
     n_clusters = c1.slider("Number of clusters", 2, 10, 5)
     method     = c2.selectbox("Method", ["RFM Analysis", "Behavioural Clustering"])
 
+    cols = []
+    if method == "Behavioural Clustering":
+        num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+        cols = st.multiselect("Features", num_cols, default=num_cols[:3])
+
     if st.button("🚀 Run Segmentation", type="primary"):
         with st.spinner("Clustering …"):
             try:
                 if method == "RFM Analysis":
                     result = segmenter.rfm_analysis(df, n_clusters=n_clusters)
                 else:
-                    num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
-                    cols     = st.multiselect("Features", num_cols, default=num_cols[:3]) if len(num_cols) > 3 else num_cols
-                    result   = segmenter.behavioral_clustering(df[cols] if cols else df, n_clusters=n_clusters)
+                    result = segmenter.behavioral_clustering(df[cols] if cols else df, n_clusters=n_clusters)
             except Exception as exc:
                 st.error(f"Segmentation error: {exc}")
                 st.stop()
@@ -560,9 +569,9 @@ elif page == "👥 Customer Segmentation":
 
         # ── Metrics ──
         m1, m2, m3 = st.columns(3)
-        _metric_card("Silhouette Score",  f"{metrics.get('silhouette', 0):.3f}", col=m1)
-        _metric_card("Calinski-Harabasz", f"{metrics.get('calinski_harabasz', 0):.1f}", col=m2)
-        _metric_card("Davies-Bouldin",    f"{metrics.get('davies_bouldin', 0):.3f}", col=m3)
+        _metric_card("Silhouette Score",  f"{metrics.get('silhouette_score', 0):.3f}", col=m1)
+        _metric_card("Calinski-Harabasz", f"{metrics.get('calinski_harabasz_score', 0):.1f}", col=m2)
+        _metric_card("Davies-Bouldin",    f"{metrics.get('davies_bouldin_score', 0):.3f}", col=m3)
 
         # ── Cluster viz ──
         if "labels" in result:
@@ -699,6 +708,9 @@ elif page == "📰 News Pulse":
             st.warning("No news found.")
             st.stop()
 
+        if all(a["source"] == "Sample" for a in articles):
+            st.warning("⚠️ These are made-up sample headlines, not real news. Set NEWS_API_KEY for live headlines.")
+
         texts = [f"{a['title']}. {a.get('description','')}" for a in articles]
 
         with st.spinner("Running NLP on headlines …"):
@@ -752,7 +764,8 @@ elif page == "📰 News Pulse":
 # PAGE 7 – Economy Dashboard
 # ═══════════════════════════════════════════════════════════════════════════════
 elif page == "🌐 Economy Dashboard":
-    _section("🌐 Macro-Economic Dashboard")
+    _section("🌐 Macro-Economic Dashboard (simulated data)")
+    st.warning("⚠️ These figures are randomly generated to demonstrate the dashboard. They are not real statistics.")
 
     c1, c2 = st.columns(2)
     country = c1.selectbox("Country", ["India","US","UK","Germany","Japan"])
@@ -782,7 +795,7 @@ elif page == "🌐 Economy Dashboard":
         else:
             fig.add_trace(go.Scatter(x=eco.index, y=eco[indicator], mode="lines", name=indicator))
 
-    fig.update_layout(title=f"{country} Economic Indicators (5-year)", height=450, hovermode="x unified")
+    fig.update_layout(title=f"{country} Economic Indicators (simulated)", height=450, hovermode="x unified")
     st.plotly_chart(fig, use_container_width=True)
 
     # ── Correlation heatmap ──
@@ -792,7 +805,7 @@ elif page == "🌐 Economy Dashboard":
                           title="Indicator Correlation Matrix", aspect="auto")
         st.plotly_chart(fig_h, use_container_width=True)
 
-    st.download_button("⬇️ Export Indicators CSV", _df_to_csv(eco.reset_index()), f"{country}_economy.csv", "text/csv")
+    st.download_button("⬇️ Export Indicators CSV", _df_to_csv(eco.reset_index()), f"{country}_economy_simulated.csv", "text/csv")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

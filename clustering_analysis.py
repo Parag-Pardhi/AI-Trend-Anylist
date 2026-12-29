@@ -71,8 +71,7 @@ class CustomerSegmentation:
             }
             
         except Exception as e:
-            print(f"Error in RFM analysis: {e}")
-            return self._fallback_clustering(df, n_clusters)
+            raise ValueError(f"RFM analysis failed: {e}") from e
     
     def behavioral_clustering(self, df, n_clusters=5, algorithm='kmeans'):
         """
@@ -110,7 +109,9 @@ class CustomerSegmentation:
                 cluster_labels = model.fit_predict(features_scaled)
             
             # Calculate cluster statistics
-            cluster_stats = self._calculate_cluster_stats(behavior_features, behavior_features.columns)
+            feature_cols = list(behavior_features.columns)
+            behavior_features['Cluster'] = cluster_labels
+            cluster_stats = self._calculate_cluster_stats(behavior_features, feature_cols)
             
             # Calculate clustering metrics
             if len(set(cluster_labels)) > 1:
@@ -134,8 +135,7 @@ class CustomerSegmentation:
             }
             
         except Exception as e:
-            print(f"Error in behavioral clustering: {e}")
-            return self._fallback_clustering(df, n_clusters)
+            raise ValueError(f"Behavioral clustering failed: {e}") from e
     
     def demographic_clustering(self, df, n_clusters=5):
         """
@@ -173,7 +173,9 @@ class CustomerSegmentation:
             cluster_labels = kmeans.fit_predict(features_for_clustering)
             
             # Calculate cluster statistics
-            cluster_stats = self._calculate_cluster_stats(demo_features, demo_features.columns)
+            feature_cols = list(demo_features.columns)
+            demo_features['Cluster'] = cluster_labels
+            cluster_stats = self._calculate_cluster_stats(demo_features, feature_cols)
             
             # Calculate clustering metrics
             metrics = self._calculate_clustering_metrics(features_for_clustering.values, cluster_labels)
@@ -190,12 +192,12 @@ class CustomerSegmentation:
             }
             
         except Exception as e:
-            print(f"Error in demographic clustering: {e}")
-            return self._fallback_clustering(df, n_clusters)
+            raise ValueError(f"Demographic clustering failed: {e}") from e
     
     def _create_rfm_features(self, df):
         """Create RFM features from transaction data"""
         try:
+            df = df.copy()
             # Try to identify relevant columns
             date_cols = df.select_dtypes(include=['datetime64']).columns
             numeric_cols = df.select_dtypes(include=[np.number]).columns
@@ -259,15 +261,7 @@ class CustomerSegmentation:
             return customer_data[['Recency', 'Frequency', 'Monetary']]
             
         except Exception as e:
-            print(f"Error creating RFM features: {e}")
-            # Create synthetic RFM data
-            n_customers = min(len(df), 1000)
-            synthetic_rfm = pd.DataFrame({
-                'Recency': np.random.exponential(30, n_customers),
-                'Frequency': np.random.poisson(5, n_customers) + 1,
-                'Monetary': np.random.lognormal(5, 1, n_customers)
-            })
-            return synthetic_rfm
+            raise ValueError(f"could not build RFM features ({e})") from e
     
     def _prepare_behavioral_features(self, df):
         """Prepare behavioral features from customer data"""
@@ -436,51 +430,6 @@ class CustomerSegmentation:
             }
         
         return segment_descriptions
-    
-    def _fallback_clustering(self, df, n_clusters):
-        """Fallback clustering when main methods fail"""
-        try:
-            # Use first few numeric columns
-            numeric_cols = df.select_dtypes(include=[np.number]).columns[:3]
-            
-            if len(numeric_cols) == 0:
-                # Create synthetic features
-                features = pd.DataFrame({
-                    'feature_1': np.random.normal(0, 1, len(df)),
-                    'feature_2': np.random.normal(0, 1, len(df)),
-                    'feature_3': np.random.normal(0, 1, len(df))
-                })
-            else:
-                features = df[numeric_cols].fillna(0)
-            
-            # Simple K-means clustering
-            scaler = StandardScaler()
-            features_scaled = scaler.fit_transform(features)
-            
-            kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
-            labels = kmeans.fit_predict(features_scaled)
-            
-            return {
-                'data': features,
-                'labels': pd.Series(labels, index=features.index),
-                'cluster_stats': {},
-                'metrics': {'silhouette_score': 0, 'calinski_harabasz_score': 0, 'davies_bouldin_score': 0},
-                'model': kmeans,
-                'scaler': scaler
-            }
-            
-        except Exception as e:
-            print(f"Error in fallback clustering: {e}")
-            # Return random assignments as last resort
-            labels = np.random.randint(0, n_clusters, len(df))
-            return {
-                'data': pd.DataFrame({'feature': range(len(df))}),
-                'labels': pd.Series(labels),
-                'cluster_stats': {},
-                'metrics': {'silhouette_score': 0, 'calinski_harabasz_score': 0, 'davies_bouldin_score': 0},
-                'model': None,
-                'scaler': None
-            }
     
     def generate_insights(self, clustering_result, original_data):
         """Generate business insights from clustering results"""
