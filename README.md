@@ -1,6 +1,6 @@
 # AI Trend Analyst
 
-![CI](https://github.com/Parag-Pardhi/AI-Trend-Anylist/actions/workflows/ci.yml/badge.svg) ![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![License](https://img.shields.io/badge/license-MIT-green)
+![CI](https://github.com/Parag-Pardhi/ai-trend-analyst/actions/workflows/ci.yml/badge.svg) ![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
 A Streamlit dashboard for time-series forecasting, customer segmentation, stock indicators and news sentiment. Every forecast is tested on days the model has not seen and compared with a simple baseline.
 
@@ -37,8 +37,8 @@ XGBoost looked five times better than a straight line, but on unseen days it was
 ## Quick start
 
 ```bash
-git clone https://github.com/Parag-Pardhi/AI-Trend-Anylist.git
-cd AI-Trend-Anylist
+git clone https://github.com/Parag-Pardhi/ai-trend-analyst.git
+cd ai-trend-analyst
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 streamlit run app.py
