@@ -16,7 +16,6 @@ APP_ICON    = "📊"
 APP_AUTHOR  = "Parag Pardhi"
 
 # ── API Keys ────────────────────────────────────────────────────────────────
-ALPHA_VANTAGE_API_KEY = os.getenv("ALPHA_VANTAGE_API_KEY", "")
 NEWS_API_KEY          = os.getenv("NEWS_API_KEY", "")
 
 # ── Sentiment Model ──────────────────────────────────────────────────────────
@@ -35,7 +34,7 @@ MAX_N_CLUSTERS             = 10
 RANDOM_STATE               = 42
 
 # ── Data Paths ──────────────────────────────────────────────────────────────
-SAMPLE_DATA_PATH = os.path.join("data", "sample_retail_data.csv")
+SAMPLE_DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "sample_retail_data.csv")
 
 # ── Yahoo Finance / Data Collection ─────────────────────────────────────────
 CACHE_TTL_SECONDS = 300   # 5 minutes

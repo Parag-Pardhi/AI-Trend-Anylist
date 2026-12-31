@@ -1,164 +1,81 @@
-# 📊 AI Trend Analyst — v2.0
-
-> **Advanced AI-powered market analysis platform** — Forecasting · Segmentation · Sentiment · Technical Analysis
-
-Built by **Parag Pardhi** | AI/ML Engineer
+# AI Trend Analyst
 
 ![CI](https://github.com/Parag-Pardhi/AI-Trend-Anylist/actions/workflows/ci.yml/badge.svg) ![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![License](https://img.shields.io/badge/license-MIT-green)
 
----
+A Streamlit dashboard for time-series forecasting, customer segmentation, stock indicators and news sentiment. Every forecast is tested on days the model has not seen and compared with a simple baseline.
 
-## ✨ Features
+![Sales forecast with error scores and a confidence band](docs/forecast.jpg)
 
-| Module | Capabilities |
-|--------|-------------|
-| 📈 **Market Forecasting** | Prophet, ARIMA (auto-order), Random Forest, XGBoost, Linear baseline |
-| 📊 **Stock Analysis** | Candlestick, RSI, MACD, Bollinger Bands, VCP pattern, trend signals |
-| 👥 **Customer Segmentation** | RFM analysis, Behavioural K-Means, DBSCAN, Agglomerative |
-| 💭 **Sentiment Analysis** | Transformer NLP (3-class), TextBlob fallback, batch mode |
-| 📰 **News Pulse** | Live headlines with a NewsAPI key (sample headlines without one), bulk NLP sentiment scoring |
-| 🌐 **Economy Dashboard** | Dashboard demo on **simulated** macro indicators, correlation heatmaps |
+## Why the unseen-days test matters
 
----
+The dashboard first measured error on the same data the models were trained on. That made the more flexible models look far better than they are. These are the results on the included sample data (540 days of synthetic retail sales, 30-day forecast, lower is better):
 
-## 🚀 Quick Start
+| Model | Average error on training data | Average error on unseen days |
+|---|---|---|
+| XGBoost | 27.8 | 147.4 |
+| Random Forest | 55.0 | 147.3 |
+| Prophet | 139.4 | 177.9 |
+| Linear trend | 145.2 | 146.5 |
+| ARIMA | 146.5 | 149.7 |
+| Baseline: repeat the last known week | | 215.7 |
 
-### 1. Clone & install
+XGBoost looked five times better than a straight line, but on unseen days it was no better. The sample data is mostly noise, so this is the expected result, and it is one 30-day window rather than a benchmark. The dashboard now shows the unseen-days error and says whether the model beats the baseline.
+
+## Features
+
+| Page | What it does |
+|---|---|
+| Market Forecast | Prophet, ARIMA (order chosen by AIC), Random Forest, XGBoost and linear trend |
+| Stock Analysis | Candlesticks, RSI, MACD, Bollinger Bands, ATR and trend signals from Yahoo Finance |
+| Customer Segmentation | RFM analysis and behavioural clustering, with silhouette, Calinski-Harabasz and Davies-Bouldin scores |
+| Sentiment Analysis | RoBERTa model with three classes, for one text or many |
+| News Pulse | Headlines scored for sentiment (live with a NewsAPI key, sample headlines without) |
+| Economy Dashboard | Layout demo on simulated figures |
+
+![Customer segments from RFM analysis](docs/segmentation.jpg)
+
+## Quick start
 
 ```bash
 git clone https://github.com/Parag-Pardhi/AI-Trend-Anylist.git
 cd AI-Trend-Anylist
-
-python -m venv venv
-source venv/bin/activate       # Windows: venv\Scripts\activate
-
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-
-# Download NLTK data (one-time)
-python -c "import nltk; nltk.download('vader_lexicon')"
-```
-
-### 2. Configure environment variables
-
-```bash
-cp .env.example .env
-# Edit .env and add your API keys
-```
-
-### 3. Run
-
-```bash
 streamlit run app.py
 ```
 
-Open http://localhost:8501 in your browser.
+Open http://localhost:8501. The sentiment model is downloaded from Hugging Face on the first run.
 
----
+No API key is needed. For live headlines, copy `.env.example` to `.env` and add a [NewsAPI](https://newsapi.org) key.
 
-## 🧪 Tests
+## Testing
 
 ```bash
-python scripts/make_sample_data.py
 pip install pytest
 pytest -q
 ```
 
-CI runs the same suite on every push (see `.github/workflows/ci.yml`).
+The tests cover forecasting, clustering, the unseen-days check and the labels on simulated data. They also open every main page and press its button, without network access or a model download. CI runs them on every push.
 
----
+## Project layout
 
-## 🔧 Configuration
-
-All settings live in `config.py` and are overrideable via `.env`:
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `NEWS_API_KEY` | [newsapi.org](https://newsapi.org) key for live headlines | *(optional)* |
-| `ALPHA_VANTAGE_API_KEY` | Alpha Vantage for extended financial data | *(optional)* |
-
----
-
-## 🏗️ Project Structure
-
-```
-AI-Trend-Anylist/
-├── app.py                    # Streamlit main application (v2.0)
-├── config.py                 # Centralised settings & colour palette
-├── data_collector.py         # Data ingestion (yfinance, NewsAPI, synthetic)
-├── sentiment_analyzer.py     # NLP sentiment (Transformer → TextBlob fallback)
-├── forecasting_models.py     # Prophet, ARIMA, RF, XGBoost, Linear
-├── clustering_analysis.py    # RFM, K-Means, DBSCAN, Agglomerative
-├── requirements.txt
-├── .env.example
-├── .gitignore
-├── data/
-│   └── sample_retail_data.csv
-├── logs/                     # Auto-created; daily rotating log files
-└── utils/
-    ├── __init__.py
-    ├── data_preprocessor.py
-    ├── logger.py             # 🆕 Centralised logging
-    └── visualization.py
+```text
+app.py                    Streamlit pages
+forecasting_models.py     Forecast models and the unseen-days check
+clustering_analysis.py    RFM and behavioural clustering
+sentiment_analyzer.py     RoBERTa sentiment, with fallbacks
+data_collector.py         Yahoo Finance, NewsAPI and sample data
+utils/                    Charts, preprocessing and logging
+tests/                    Test suite
 ```
 
----
+## Limitations
 
-## 📈 Model Reference
+- The unseen-days check uses one window. Testing over several windows would be more reliable.
+- The sample dataset is synthetic, and the Economy Dashboard uses random figures.
+- If Yahoo Finance cannot be reached, stock pages show generated prices with a warning.
+- This is a learning project, not financial advice or a trading system.
 
-### Forecasting
+## License
 
-| Model | Best For | Notes |
-|-------|----------|-------|
-| **Prophet** | Seasonal, trend-heavy series | Handles holidays; yields confidence bands |
-| **ARIMA** | Stationary / weakly seasonal data | Auto order selection via AIC grid search |
-| **Random Forest** | Non-linear patterns | 14-day lookback, iterative multi-step |
-| **XGBoost** | Complex non-linear trends | Gradient-boosted; fastest on large datasets |
-| **Linear** | Quick baseline | R² and slope reported |
-
-### Sentiment Labels
-
-| Label | Interpretation |
-|-------|---------------|
-| **POSITIVE / BULLISH** | > 50% of texts positive |
-| **NEGATIVE / BEARISH** | > 50% of texts negative |
-| **NEUTRAL / MIXED** | Neither threshold met |
-
----
-
-## 🧩 Key Improvements (v2.0 vs v1.0)
-
-| Area | v1.0 | v2.0 |
-|------|------|------|
-| Config | `os.getenv` scattered | Centralised `config.py` |
-| Logging | `print()` statements | Structured `utils/logger.py` |
-| Retry logic | None | Exponential backoff on API calls |
-| Caching | `@st.cache_resource` only | TTL in-memory cache in DataCollector |
-| Stock data | VCP bug (Returns used before computed) | Fixed dependency ordering |
-| Forecasting | No XGBoost; no ARIMA CI | XGBoost added; ARIMA confidence intervals |
-| Sentiment | textblob not in requirements | Added; fallback chain documented |
-| News | Placeholder only | NewsAPI + curated fallback |
-| UI | Basic CSS | Dark professional theme, 8 pages |
-| Export | None | CSV download on every page |
-
----
-
-## ⚠️ Scope
-
-- The Economy Dashboard uses randomly generated figures, not real statistics.
-- If Yahoo Finance is unreachable, stock pages show generated prices with a warning.
-- Forecast error metrics are measured on the training data, not on held-out data.
-
-An analytics and learning project, not financial advice or a trading system. Forecasts and sentiment signals are not guaranteed predictions.
-
----
-
-## 🛡️ License
-
-MIT — free to use and modify.
-
----
-
-## 👤 Author
-
-**Parag Pardhi** — AI/ML Engineer, Nagpur, India  
-[LinkedIn](https://www.linkedin.com/in/parag-pardhi) · [GitHub](https://github.com/Parag-Pardhi) · paragpardhi9@gmail.com
+MIT
