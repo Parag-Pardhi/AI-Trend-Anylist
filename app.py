@@ -24,6 +24,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from datetime import datetime, timedelta
+from functools import partial
 from plotly.subplots import make_subplots
 
 warnings.filterwarnings("ignore")
@@ -79,8 +80,9 @@ st.markdown(
         margin-bottom: 1rem;
     }}
     .metric-card .label {{ color: {COLORS["muted"]}; font-size: .80rem; text-transform: uppercase; letter-spacing: .06em; }}
-    .metric-card .value {{ color: {COLORS["text"]};  font-size: 2rem; font-weight: 700; line-height: 1.1; }}
+    .metric-card .value {{ color: {COLORS["text"]};  font-size: clamp(1.1rem, 2vw, 2rem); font-weight: 700; line-height: 1.1; }}
     .metric-card .delta {{ color: {COLORS["positive"]}; font-size: .85rem; }}
+    .metric-card .delta.down {{ color: {COLORS["negative"]}; }}
 
     /* ── Status badges ── */
     .badge {{
@@ -119,6 +121,12 @@ st.markdown(
         font-size: .82rem;
         text-transform: uppercase;
         letter-spacing: .05em;
+    }}
+    [data-testid="stSidebar"] .stRadio label p {{
+        color: {COLORS["text"]};
+        font-size: .9rem;
+        text-transform: none;
+        letter-spacing: normal;
     }}
     </style>
     """,
@@ -212,7 +220,7 @@ def _metric_card(label: str, value: str, delta: str = "", col=None):
     <div class="metric-card">
         <div class="label">{label}</div>
         <div class="value">{value}</div>
-        {'<div class="delta">' + delta + '</div>' if delta else ''}
+        {f'<div class="delta{" down" if delta.startswith("▼") else ""}">{delta}</div>' if delta else ''}
     </div>"""
     (col or st).markdown(html, unsafe_allow_html=True)
 
@@ -231,7 +239,7 @@ if page == "🏠 Home":
         f"""
         <div class="app-header">
             <h1>{APP_ICON} {APP_TITLE}</h1>
-            <p>Advanced AI-powered market analysis · Forecasting · Segmentation · Sentiment</p>
+            <p>Forecasting · Customer segmentation · Sentiment · Stock indicators</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -316,7 +324,7 @@ elif page == "📈 Market Forecast":
         st.stop()
 
     df = st.session_state.data
-    num_cols = df.select_dtypes(include=[np.number]).columns.tolist()
+    num_cols = [c for c in df.select_dtypes(include=[np.number]).columns if c.lower() != "id" and not c.lower().endswith("_id")]
     if not num_cols:
         st.error("No numeric columns found in the dataset.")
         st.stop()
@@ -344,16 +352,15 @@ elif page == "📈 Market Forecast":
     if st.button("🚀 Run Forecast", type="primary"):
         with st.spinner(f"Running {model_name} model …"):
             try:
-                if model_name == "Prophet":
-                    result = forecaster.prophet_forecast(ts, periods=periods, include_seasonality=include_seas)
-                elif model_name == "ARIMA":
-                    result = forecaster.arima_forecast(ts, periods=periods)
-                elif model_name == "Random Forest":
-                    result = forecaster.random_forest_forecast(ts, periods=periods)
-                elif model_name == "XGBoost":
-                    result = forecaster.xgboost_forecast(ts, periods=periods)
-                else:
-                    result = forecaster.linear_forecast(ts, periods=periods)
+                forecast_fn = {
+                    "Prophet":       partial(forecaster.prophet_forecast, include_seasonality=include_seas),
+                    "ARIMA":         forecaster.arima_forecast,
+                    "Random Forest": forecaster.random_forest_forecast,
+                    "XGBoost":       forecaster.xgboost_forecast,
+                    "Linear":        forecaster.linear_forecast,
+                }[model_name]
+                holdout = forecaster.holdout_metrics(forecast_fn, ts, periods)
+                result  = forecast_fn(ts, periods=periods)
             except Exception as exc:
                 st.error(f"Forecasting error: {exc}")
                 st.stop()
@@ -361,8 +368,16 @@ elif page == "📈 Market Forecast":
         # ── Metrics row ──
         if str(result["model"]).startswith("fallback"):
             st.warning(f"{model_name} could not run, so this is a simple trend-line forecast instead.")
-        st.caption("Errors are measured on the training data, so they understate real forecast error.")
-        m = result["metrics"]
+        if holdout:
+            m, base = holdout["metrics"], holdout["baseline"]
+            verdict = "beats" if m["mae"] < base["mae"] else "does not beat"
+            st.caption(
+                f"Tested on the last {holdout['days']} days, which the model did not see. "
+                f"It {verdict} repeating the last known week (MAE {base['mae']:.2f})."
+            )
+        else:
+            m = result["metrics"]
+            st.caption("Errors are measured on the training data, so they understate real forecast error.")
         mc1, mc2, mc3, mc4 = st.columns(4)
         _metric_card("MAE",  f"{m['mae']:.2f}",  col=mc1)
         _metric_card("RMSE", f"{m['rmse']:.2f}", col=mc2)
@@ -380,7 +395,7 @@ elif page == "📈 Market Forecast":
         st.plotly_chart(fig, use_container_width=True)
 
         # ── Insights ──
-        _section("💡 AI Insights")
+        _section("💡 Summary")
         for ins in forecaster.generate_insights(ts, result["forecast"]):
             st.markdown(f"- {ins}")
 
@@ -467,7 +482,7 @@ elif page == "📊 Stock Analysis":
                 x=data.index, y=data["BB_Lower"],
                 mode="lines", name="BB Band",
                 fill="tonexty",
-                fillcolor=f'{COLORS["muted"]}22',
+                fillcolor="rgba(139, 143, 168, 0.13)",
                 line=dict(color=COLORS["muted"], width=1, dash="dot"),
             ), row=1, col=1)
 

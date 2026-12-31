@@ -27,3 +27,27 @@ def test_metrics_perfect_prediction():
     f = TimeSeriesForecaster()
     m = f._metrics(np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0]))
     assert m["mae"] == 0 and m["rmse"] == 0
+
+
+def test_holdout_scores_only_unseen_days(series):
+    seen = []
+
+    def spy(train, periods):
+        seen.append((train.index[-1], periods))
+        return TimeSeriesForecaster().linear_forecast(train, periods=periods)
+
+    out = TimeSeriesForecaster().holdout_metrics(spy, series, periods=10)
+    assert seen == [(series.index[-11], 10)]
+    assert out["days"] == 10
+    # A straight line fits this rising series; repeating last week does not.
+    assert out["metrics"]["mae"] < out["baseline"]["mae"]
+
+
+def test_holdout_is_skipped_for_short_series(series):
+    f = TimeSeriesForecaster()
+    assert f.holdout_metrics(f.linear_forecast, series[:20], periods=10) is None
+
+
+def test_holdout_is_skipped_when_the_model_falls_back(series):
+    f = TimeSeriesForecaster()
+    assert f.holdout_metrics(f._fallback_forecast, series, periods=10) is None

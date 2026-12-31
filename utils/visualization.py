@@ -93,12 +93,11 @@ def create_trend_chart(historical_data, forecast_data, title="Market Trend Analy
         # Add annotations for forecast start
         if historical_data is not None and forecast_data is not None and not historical_data.empty and not forecast_data.empty:
             forecast_start = forecast_data.index[0]
-            fig.add_vline(
-                x=forecast_start,
-                line_dash="dot",
-                line_color="gray",
-                annotation_text="Forecast Start",
-                annotation_position="top"
+            # Plotly cannot place add_vline's own annotation on a date axis.
+            fig.add_vline(x=forecast_start, line_dash="dot", line_color="gray")
+            fig.add_annotation(
+                x=forecast_start, y=1, yref="paper", text="Forecast start",
+                showarrow=False, xanchor="left", yanchor="top"
             )
         
         return fig

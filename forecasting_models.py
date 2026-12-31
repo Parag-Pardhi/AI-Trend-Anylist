@@ -271,6 +271,28 @@ class TimeSeriesForecaster:
             logger.error(f"Linear regression failed: {exc}.")
             return self._fallback_forecast(y, periods)
 
+    # ── Holdout check ────────────────────────────────────────────────────────
+
+    def holdout_metrics(self, forecast_fn, y: pd.Series, periods: int) -> Optional[Dict]:
+        """
+        Score a model on days it has not seen: hide the last days, forecast them,
+        and compare with a baseline that repeats the last known week.
+
+        Returns None if the series is too short or the model fell back.
+        """
+        days = min(periods, len(y) // 5)
+        if days < 7:
+            return None
+        train, test = y.iloc[:-days], y.iloc[-days:].values
+        result = forecast_fn(train, periods=days)
+        if str(result["model"]).startswith("fallback"):
+            return None
+        return {
+            "days":     days,
+            "metrics":  self._metrics(test, result["forecast"].values),
+            "baseline": self._metrics(test, np.resize(train.values[-7:], days)),
+        }
+
     # ── Decomposition ────────────────────────────────────────────────────────
 
     def decompose_time_series(
@@ -322,19 +344,13 @@ class TimeSeriesForecaster:
                     f"(historical high: {historical.max():.2f})."
                 )
 
-            if len(forecast) >= 28:
+            if len(forecast) >= 90:
                 best  = forecast.groupby(forecast.index.month).mean().idxmax()
                 worst = forecast.groupby(forecast.index.month).mean().idxmin()
                 insights.append(
                     f"📅 Strongest month: {_MONTH_NAMES.get(best, best)} | "
                     f"Weakest: {_MONTH_NAMES.get(worst, worst)}."
                 )
-
-            slope = (forecast.iloc[-1] - forecast.iloc[0]) / max(len(forecast), 1)
-            if slope > 0:
-                insights.append("💼 Recommendation: Expand capacity and marketing to capture growth.")
-            else:
-                insights.append("💼 Recommendation: Focus on retention and cost optimisation.")
 
         except Exception as exc:
             insights.append(f"⚠️ Could not generate full insights: {exc}")

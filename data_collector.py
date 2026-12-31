@@ -20,7 +20,7 @@ warnings.filterwarnings("ignore")
 from config import (
     INDIAN_STOCKS, US_STOCKS,
     CACHE_TTL_SECONDS, MAX_RETRY_ATTEMPTS, RETRY_BACKOFF_SECONDS,
-    NEWS_API_KEY, ALPHA_VANTAGE_API_KEY, SAMPLE_DATA_PATH,
+    NEWS_API_KEY, SAMPLE_DATA_PATH,
 )
 from utils.logger import get_logger
 
